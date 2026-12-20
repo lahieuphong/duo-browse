@@ -7,3 +7,6 @@ xcuserdata/
 DerivedData/
 build/
 *.xcresult
+
+# Ảnh và video QA (giữ ngoài Git)
+qa-artifacts/

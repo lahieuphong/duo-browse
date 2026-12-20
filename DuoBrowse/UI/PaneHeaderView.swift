@@ -1,7 +1,9 @@
 import UIKit
 
-/// Đúng một hàng điều khiển gọn cho mỗi khung:
-/// nhãn A/B, Quay lại, địa chỉ/tên miền, Tải lại/Dừng, Chia lại (khi phóng to), Thêm.
+/// Thanh công cụ dùng chung cho cả khung A và B, đúng một hàng:
+/// nhãn A/B, Quay lại, ô địa chỉ co giãn, Tải lại/Dừng, Chia lại (khi phóng to), Thêm.
+/// Khi sửa địa chỉ, các nút phụ tạm thu lại và hiện Hủy trong chính hàng đó.
+/// Ngay dưới hàng là đường tiến độ 2 pt được dành sẵn, nên nội dung web không bị đẩy.
 final class PaneHeaderView: UIView, UITextFieldDelegate {
     let sessionID: SessionID
     let addressField: AddressTextField
@@ -24,118 +26,126 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
 
     /// Hiện nút Chia lại khi khung đang phóng to: luôn có lối quay về hai khung.
     var showsRestoreButton = false {
-        didSet { updateEditingAppearance() }
+        didSet {
+            guard showsRestoreButton != oldValue else { return }
+            updateControlVisibility()
+        }
     }
 
+    /// Khi hàng quá hẹp, Quay lại nằm trong menu Thêm để ô địa chỉ còn đủ chỗ.
+    private(set) var collapsesBackButton = false
+
     private let badge = UILabel()
+    private let stack: UIStackView
     private let progressView = UIProgressView(progressViewStyle: .bar)
     private let separator = UIView()
+    private let progressPresenter = LoadingProgressPresenter()
+    private var rowHeightConstraint: NSLayoutConstraint?
+    private var badgeSizeConstraint: NSLayoutConstraint?
     private var isShowingStop = false
+    private var isActive = false
     private var lastState: BrowserState?
 
     init(sessionID: SessionID) {
         self.sessionID = sessionID
-        let id = sessionID.rawValue
-        addressField = AddressTextField(identifier: "address.\(id)", accessibilityLabel: "Địa chỉ khung \(id)")
-        backButton = Self.makeIconButton(symbol: "chevron.backward", label: "Quay lại", identifier: "back.\(id)")
-        reloadButton = Self.makeIconButton(symbol: "arrow.clockwise", label: "Tải lại", identifier: "reload.\(id)")
-        restoreButton = Self.makeIconButton(symbol: "rectangle.split.1x2", label: "Chia lại hai khung",
-                                            identifier: "restore.\(id)")
-        moreButton = Self.makeIconButton(symbol: "ellipsis.circle", label: "Thêm thao tác cho khung \(id)",
-                                         identifier: "more.\(id)")
+        let name = "khung \(sessionID.label)"
+        addressField = AddressTextField(identifier: "address.\(sessionID.rawValue)", accessibilityLabel: "Địa chỉ, \(name)")
+        backButton = Self.makeIconButton(symbol: "chevron.backward", label: "Quay lại, \(name)",
+                                         identifier: "back.\(sessionID.rawValue)")
+        reloadButton = Self.makeIconButton(symbol: "arrow.clockwise", label: "Tải lại, \(name)",
+                                           identifier: "reload.\(sessionID.rawValue)")
+        restoreButton = Self.makeIconButton(symbol: "rectangle.split.1x2", label: "Chia lại hai khung, \(name)",
+                                            identifier: "restore.\(sessionID.rawValue)")
+        moreButton = Self.makeIconButton(symbol: "ellipsis.circle", label: "Thêm thao tác, \(name)",
+                                         identifier: "more.\(sessionID.rawValue)")
         var cancelConfiguration = UIButton.Configuration.plain()
         cancelConfiguration.title = "Hủy"
+        cancelConfiguration.contentInsets = NSDirectionalEdgeInsets(
+            top: 0, leading: Design.Spacing.s, bottom: 0, trailing: Design.Spacing.s
+        )
         cancelButton = UIButton(configuration: cancelConfiguration)
-        cancelButton.accessibilityIdentifier = "cancel.\(id)"
+        cancelButton.accessibilityIdentifier = "cancel.\(sessionID.rawValue)"
+        cancelButton.accessibilityLabel = "Hủy sửa địa chỉ, \(name)"
+        stack = UIStackView()
         super.init(frame: .zero)
 
-        backgroundColor = .secondarySystemBackground
-        // Giữ hàng điều khiển gọn ở cỡ chữ rất lớn; nội dung web vẫn theo cài đặt của trang.
+        backgroundColor = Design.Palette.toolbarBackground
+        tintColor = Design.Palette.accent
+        // Giữ hàng điều khiển là một hàng ở cỡ chữ rất lớn; nội dung web vẫn theo cài đặt của trang.
         maximumContentSizeCategory = .accessibilityMedium
 
-        badge.text = sessionID.label
-        badge.font = .preferredFont(forTextStyle: .subheadline)
-        badge.adjustsFontForContentSizeCategory = true
-        badge.textAlignment = .center
-        badge.textColor = .white
-        badge.backgroundColor = Self.tint(for: sessionID)
-        badge.layer.cornerRadius = 7
-        badge.layer.cornerCurve = .continuous
-        badge.clipsToBounds = true
-        badge.accessibilityLabel = "Khung \(id)"
-        badge.accessibilityIdentifier = "badge.\(id)"
+        configureBadge()
+        configureAddressField()
+        configureButtons()
+        configureLayout()
 
-        addressField.delegate = self
-        addressField.addTarget(self, action: #selector(addressChanged), for: .editingChanged)
-        addressField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        addressField.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        backButton.addAction(UIAction { [weak self] _ in self?.onBack?() }, for: .primaryActionTriggered)
-        reloadButton.addAction(UIAction { [weak self] _ in self?.onReloadOrStop?() }, for: .primaryActionTriggered)
-        restoreButton.addAction(UIAction { [weak self] _ in self?.onRestore?() }, for: .primaryActionTriggered)
-        cancelButton.addAction(UIAction { [weak self] _ in self?.cancelEditing() }, for: .primaryActionTriggered)
-
-        moreButton.showsMenuAsPrimaryAction = true
-        moreButton.preferredMenuElementOrder = .fixed
-        moreButton.menu = UIMenu(children: [
-            UIDeferredMenuElement.uncached { [weak self] completion in
-                completion(self?.menuProvider?() ?? [])
-            },
-        ])
-
-        let stack = UIStackView(arrangedSubviews: [
-            badge, backButton, addressField, reloadButton, restoreButton, moreButton, cancelButton,
-        ])
-        stack.axis = .horizontal
-        stack.alignment = .center
-        stack.spacing = 2
-        stack.setCustomSpacing(6, after: badge)
-        stack.setCustomSpacing(6, after: addressField)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-
-        separator.backgroundColor = .separator
-        separator.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(separator)
-
-        progressView.progressTintColor = Self.tint(for: sessionID)
-        progressView.trackTintColor = .clear
-        progressView.isHidden = true
-        progressView.isAccessibilityElement = false
-        progressView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(progressView)
-
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 26),
-            badge.heightAnchor.constraint(equalTo: badge.widthAnchor),
-            addressField.heightAnchor.constraint(equalTo: stack.heightAnchor, constant: -10),
-            separator.leadingAnchor.constraint(equalTo: leadingAnchor),
-            separator.trailingAnchor.constraint(equalTo: trailingAnchor),
-            separator.bottomAnchor.constraint(equalTo: bottomAnchor),
-            separator.heightAnchor.constraint(equalToConstant: 0.5),
-            progressView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            progressView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            progressView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            progressView.heightAnchor.constraint(equalToConstant: 2),
-        ])
-        updateEditingAppearance()
+        progressPresenter.onDisplay = { [weak self] display in self?.showProgress(display) }
+        registerForTraitChanges([
+            UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self,
+        ]) { (self: Self, _) in
+            self.updateMetrics()
+            self.updateBadgeAppearance()
+        }
+        updateMetrics()
+        updateBadgeAppearance()
+        updateControlVisibility()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) không được hỗ trợ") }
 
-    /// Chiều cao hàng điều khiển theo Dynamic Type (đã giới hạn để luôn là một hàng gọn).
-    var preferredHeight: CGFloat {
-        let scaled = UIFontMetrics(forTextStyle: .body).scaledValue(for: 44, compatibleWith: traitCollection)
-        return min(max(44, scaled.rounded(.up)), 60)
+    // MARK: Kích thước
+
+    /// Chiều cao hàng điều khiển theo Dynamic Type, đã giới hạn để luôn là một hàng.
+    private var rowHeight: CGFloat {
+        let scaled = UIFontMetrics(forTextStyle: .body)
+            .scaledValue(for: Design.Metrics.toolbarRowHeight, compatibleWith: traitCollection)
+        return min(max(Design.Metrics.toolbarRowHeight, scaled.rounded(.up)), Design.Metrics.toolbarRowMaximumHeight)
     }
 
-    static func tint(for id: SessionID) -> UIColor {
-        id == .a ? .systemBlue : .systemOrange
+    /// Chiều cao toàn bộ thanh công cụ: hàng điều khiển cộng đường tiến độ.
+    var preferredHeight: CGFloat { rowHeight + Design.Metrics.progressHeight }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let collapses = bounds.width > 0 && bounds.width < Design.Metrics.compactToolbarWidth
+        if collapses != collapsesBackButton {
+            collapsesBackButton = collapses
+            updateControlVisibility()
+        }
+    }
+
+    // MARK: Trạng thái
+
+    /// Khung vừa nhận tương tác: nhãn chữ đậm trên nền nhấn. Khung còn lại: nhãn viền.
+    func setActive(_ active: Bool, animated: Bool) {
+        guard active != isActive else { return }
+        isActive = active
+        guard animated, window != nil else {
+            updateBadgeAppearance()
+            return
+        }
+        UIView.transition(with: badge, duration: Design.Duration.label, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+            self.updateBadgeAppearance()
+        }
+    }
+
+    /// Chuyển nhẹ nhãn A/B sau khi đổi chỗ để mắt theo kịp hồ sơ ở vị trí mới.
+    func emphasizeBadge() {
+        guard window != nil else { return }
+        badge.layer.removeAllAnimations()
+        if Motion.isReduced {
+            // Không phóng to/nảy: chỉ mờ rồi hiện lại.
+            badge.alpha = 0.35
+            UIView.animate(withDuration: Design.Duration.resize, delay: 0, options: [.allowUserInteraction]) {
+                self.badge.alpha = 1
+            }
+            return
+        }
+        badge.transform = CGAffineTransform(scaleX: 1.2, y: 1.2)
+        UIView.animate(withDuration: Design.Duration.resize, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            self.badge.transform = .identity
+        }
     }
 
     func render(_ state: BrowserState) {
@@ -144,24 +154,17 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
         moreButton.isEnabled = !state.isClearingData
 
         if state.isLoading != isShowingStop || lastState == nil {
+            // Dừng phải dùng được ngay, không chờ đường tiến độ.
             isShowingStop = state.isLoading
             reloadButton.configuration?.image = UIImage(systemName: state.isLoading ? "xmark" : "arrow.clockwise")
-            reloadButton.accessibilityLabel = state.isLoading ? "Dừng tải" : "Tải lại"
+            reloadButton.accessibilityLabel = (state.isLoading ? "Dừng tải, " : "Tải lại, ") + "khung \(sessionID.label)"
         }
         reloadButton.isEnabled = !state.isClearingData && (state.isLoading || state.url != nil)
 
         if !addressField.isEditing, state.url != lastState?.url || lastState == nil {
-            addressField.text = state.displayAddress
-            addressField.setSymbol(state.isSecure ? "lock.fill" : "magnifyingglass")
+            showDisplayAddress(of: state)
         }
-
-        progressView.isHidden = !state.isLoading
-        if state.isLoading {
-            let value = Float(max(0.05, state.progress))
-            progressView.setProgress(value, animated: !UIAccessibility.isReduceMotionEnabled && value > progressView.progress)
-        } else if progressView.progress != 0 {
-            progressView.setProgress(0, animated: false)
-        }
+        progressPresenter.update(isLoading: state.isLoading, progress: state.progress)
     }
 
     func cancelEditing() {
@@ -174,7 +177,7 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
     func textFieldDidBeginEditing(_ textField: UITextField) {
         let initial = onBeginEditing?() ?? (text: "", isDraft: false)
         textField.text = initial.text
-        updateEditingAppearance()
+        updateControlVisibility()
         if !initial.isDraft, !initial.text.isEmpty {
             // Hiện URL đầy đủ và chọn hết để gõ đè nhanh.
             Task { @MainActor [weak textField] in textField?.selectAll(nil) }
@@ -182,9 +185,9 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
     }
 
     func textFieldDidEndEditing(_ textField: UITextField) {
-        updateEditingAppearance()
-        // Ngoài lúc sửa, ô chỉ hiện host thật của trang.
-        textField.text = lastState?.displayAddress
+        updateControlVisibility()
+        // Ngoài lúc sửa, ô chỉ hiện tên miền thật của trang hiện tại (kể cả khi trang đã chuyển hướng lúc đang sửa).
+        if let lastState { showDisplayAddress(of: lastState) } else { textField.text = nil }
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
@@ -196,18 +199,153 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
 
     // MARK: Chi tiết
 
-    @objc private func addressChanged() {
-        let text = addressField.text ?? ""
-        onDraftChange?(text.isEmpty ? nil : text)
+    private func configureBadge() {
+        badge.text = sessionID.label
+        badge.textAlignment = .center
+        badge.layer.cornerRadius = 8
+        badge.layer.cornerCurve = .continuous
+        badge.clipsToBounds = true
+        badge.isAccessibilityElement = true
+        badge.accessibilityLabel = "Khung \(sessionID.label)"
+        badge.accessibilityIdentifier = "badge.\(sessionID.rawValue)"
+        badge.setContentHuggingPriority(.required, for: .horizontal)
+        badge.setContentCompressionResistancePriority(.required, for: .horizontal)
     }
 
-    private func updateEditingAppearance() {
+    private func configureAddressField() {
+        addressField.delegate = self
+        addressField.addTarget(self, action: #selector(addressChanged), for: .editingChanged)
+        addressField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        addressField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    }
+
+    private func configureButtons() {
+        backButton.addAction(UIAction { [weak self] _ in self?.onBack?() }, for: .primaryActionTriggered)
+        reloadButton.addAction(UIAction { [weak self] _ in self?.onReloadOrStop?() }, for: .primaryActionTriggered)
+        restoreButton.addAction(UIAction { [weak self] _ in self?.onRestore?() }, for: .primaryActionTriggered)
+        cancelButton.addAction(UIAction { [weak self] _ in self?.cancelEditing() }, for: .primaryActionTriggered)
+        // Không để chữ “Hủy” bị cắt khi chữ lớn: ô địa chỉ co lại trước.
+        cancelButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        cancelButton.setContentHuggingPriority(.required, for: .horizontal)
+
+        moreButton.showsMenuAsPrimaryAction = true
+        moreButton.preferredMenuElementOrder = .fixed
+        moreButton.menu = UIMenu(children: [
+            UIDeferredMenuElement.uncached { [weak self] completion in
+                completion(self?.menuProvider?() ?? [])
+            },
+        ])
+    }
+
+    private func configureLayout() {
+        for view in [badge, backButton, addressField, reloadButton, restoreButton, moreButton, cancelButton] {
+            stack.addArrangedSubview(view)
+        }
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 0
+        stack.setCustomSpacing(Design.Spacing.xs, after: badge)
+        stack.setCustomSpacing(Design.Spacing.xs, after: backButton)
+        stack.setCustomSpacing(Design.Spacing.xs, after: addressField)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        separator.backgroundColor = Design.Palette.separator
+        separator.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(separator)
+
+        progressView.progressTintColor = Design.Palette.accent
+        progressView.trackTintColor = .clear
+        progressView.isHidden = true
+        progressView.accessibilityIdentifier = "progress.\(sessionID.rawValue)"
+        progressView.accessibilityLabel = "Tiến độ tải, khung \(sessionID.label)"
+        progressView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(progressView)
+
+        let rowHeight = stack.heightAnchor.constraint(equalToConstant: Design.Metrics.toolbarRowHeight)
+        let badgeSize = badge.widthAnchor.constraint(equalToConstant: Design.Metrics.badgeSize)
+        rowHeightConstraint = rowHeight
+        badgeSizeConstraint = badgeSize
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Design.Spacing.s),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Design.Spacing.xs),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            rowHeight,
+            badgeSize,
+            badge.heightAnchor.constraint(equalTo: badge.widthAnchor),
+            addressField.heightAnchor.constraint(equalToConstant: Design.Metrics.addressFieldHeight),
+            cancelButton.heightAnchor.constraint(equalToConstant: Design.Metrics.touchTarget),
+            separator.leadingAnchor.constraint(equalTo: leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: trailingAnchor),
+            separator.bottomAnchor.constraint(equalTo: bottomAnchor),
+            separator.heightAnchor.constraint(equalToConstant: 0.5),
+            progressView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            progressView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            progressView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            progressView.heightAnchor.constraint(equalToConstant: Design.Metrics.progressHeight),
+        ])
+    }
+
+    private func updateMetrics() {
+        rowHeightConstraint?.constant = rowHeight
+        let scaledBadge = UIFontMetrics(forTextStyle: .subheadline)
+            .scaledValue(for: Design.Metrics.badgeSize, compatibleWith: traitCollection)
+        badgeSizeConstraint?.constant = min(max(Design.Metrics.badgeSize, scaledBadge.rounded()), 40)
+    }
+
+    private func updateBadgeAppearance() {
+        let base = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
+        if isActive {
+            let bold = base.fontDescriptor.withSymbolicTraits(.traitBold) ?? base.fontDescriptor
+            badge.font = UIFont(descriptor: bold, size: 0)
+            badge.textColor = .white
+            badge.backgroundColor = Design.Palette.accent
+            badge.layer.borderWidth = 0
+        } else {
+            badge.font = base
+            badge.textColor = .label
+            badge.backgroundColor = .clear
+            badge.layer.borderWidth = 1.5
+            badge.layer.borderColor = Design.Palette.inactiveBadgeBorder.resolvedColor(with: traitCollection).cgColor
+        }
+        badge.accessibilityValue = isActive ? "đang chọn" : nil
+    }
+
+    private func updateControlVisibility() {
         let editing = addressField.isEditing
-        backButton.isHidden = editing
+        backButton.isHidden = editing || collapsesBackButton
         reloadButton.isHidden = editing
         moreButton.isHidden = editing
         restoreButton.isHidden = editing || !showsRestoreButton
         cancelButton.isHidden = !editing
+    }
+
+    private func showProgress(_ display: LoadingProgressPresenter.Display) {
+        guard display.isVisible else {
+            progressView.isHidden = true
+            progressView.setProgress(0, animated: false)
+            return
+        }
+        if progressView.isHidden {
+            progressView.setProgress(Float(display.progress), animated: false)
+            progressView.alpha = 0
+            progressView.isHidden = false
+            UIView.animate(withDuration: Design.Duration.label, delay: 0, options: [.allowUserInteraction]) {
+                self.progressView.alpha = 1
+            }
+        } else {
+            progressView.setProgress(Float(display.progress), animated: display.animated && !Motion.isReduced)
+        }
+    }
+
+    private func showDisplayAddress(of state: BrowserState) {
+        addressField.text = state.displayAddress
+        addressField.setSymbol(state.isSecure ? "lock.fill" : "magnifyingglass")
+    }
+
+    @objc private func addressChanged() {
+        let text = addressField.text ?? ""
+        onDraftChange?(text.isEmpty ? nil : text)
     }
 
     private static func makeIconButton(symbol: String, label: String, identifier: String) -> UIButton {
@@ -220,8 +358,8 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
         button.accessibilityIdentifier = identifier
         button.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            button.widthAnchor.constraint(equalToConstant: 44),
-            button.heightAnchor.constraint(equalToConstant: 44),
+            button.widthAnchor.constraint(equalToConstant: Design.Metrics.touchTarget),
+            button.heightAnchor.constraint(equalToConstant: Design.Metrics.touchTarget),
         ])
         return button
     }

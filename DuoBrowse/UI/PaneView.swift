@@ -3,12 +3,14 @@ import WebKit
 
 @MainActor
 protocol PaneViewDelegate: AnyObject {
+    /// Người dùng vừa chạm vào khung này (web, trang bắt đầu hoặc thanh công cụ).
+    func paneViewDidReceiveInteraction(_ pane: PaneView)
     func paneViewDidBeginEditing(_ pane: PaneView)
     func paneViewMenuElements(_ pane: PaneView) -> [UIMenuElement]
     func paneViewRequestsRestoreSplit(_ pane: PaneView)
 }
 
-/// Container lâu dài của một phiên: hàng điều khiển, web view, trang bắt đầu và thông báo.
+/// Container lâu dài của một phiên: thanh công cụ, web view, trang bắt đầu và thông báo.
 ///
 /// Container chỉ đổi khung khi kéo, xoay, đổi chỗ hay phóng to; web view bên trong luôn là
 /// web view của đúng phiên này và không bao giờ bị tạo lại hay tải lại vì bố cục.
@@ -30,7 +32,7 @@ final class PaneView: UIView {
         banner = IssueBannerView(sessionID: session.id)
         super.init(frame: .zero)
 
-        backgroundColor = .systemBackground
+        backgroundColor = Design.Palette.contentBackground
         clipsToBounds = true
         accessibilityIdentifier = "pane.\(session.id.rawValue)"
         shouldGroupAccessibilityChildren = true
@@ -47,9 +49,9 @@ final class PaneView: UIView {
         banner.isHidden = true
         contentView.addSubview(banner)
         NSLayoutConstraint.activate([
-            banner.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
-            banner.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 8),
-            banner.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
+            banner.topAnchor.constraint(equalTo: contentView.topAnchor, constant: Design.Spacing.s),
+            banner.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: Design.Spacing.s),
+            banner.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -Design.Spacing.s),
         ])
 
         wireCallbacks()
@@ -62,36 +64,68 @@ final class PaneView: UIView {
 
     var headerHeight: CGFloat { header.preferredHeight }
 
+    /// Một ngón tay vừa chạm vào khung này (trang web, trang bắt đầu hay thanh công cụ): báo để
+    /// đổi khung đang dùng. Chỉ quan sát lượt dò chạm, không có bộ nhận dạng cử chỉ hay lớp phủ nào,
+    /// nên chạm đầu tiên vẫn đi thẳng tới liên kết, ô nhập hoặc nút.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let view = super.hitTest(point, with: event)
+        if view != nil, event?.type == .touches {
+            // Cập nhật sau lượt phân phối chạm hiện tại; gọi nhiều lần vẫn cho cùng kết quả.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                delegate?.paneViewDidReceiveInteraction(self)
+            }
+        }
+        return view
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let headerHeight = headerHeight
         header.frame = CGRect(x: 0, y: 0, width: bounds.width, height: headerHeight)
         // Ở dạng thu gọn, vùng nội dung giữ nguyên kích thước cũ (bị cắt và ẩn) để trang
-        // trong khung kia không phải dàn lại hay đổi vị trí đọc.
+        // trong khung này không phải dàn lại hay mất vị trí đọc.
         if presentation == .full {
             contentView.frame = CGRect(x: 0, y: headerHeight, width: bounds.width,
                                        height: max(0, bounds.height - headerHeight))
         }
     }
 
-    /// Áp dụng kết quả của engine bố cục. Chỉ đổi frame/ẩn hiện, không tải gì.
+    /// Áp dụng kết quả của engine bố cục. Chỉ đổi frame, độ trong và quyền tương tác; không tải gì.
+    /// Có thể chạy trong một khối chuyển động: frame và độ trong sẽ chuyển mượt.
     func apply(_ layout: PaneLayout, isMaximized: Bool) {
+        let wasHidden = presentation == .hidden
         presentation = layout.presentation
         header.showsRestoreButton = isMaximized
         switch layout.presentation {
         case .hidden:
-            // Giữ khung cũ khi bị ẩn để web view không phải đổi kích thước.
-            isHidden = true
-        case .compact:
-            isHidden = false
-            contentView.isHidden = true
-            frame = layout.frame
-        case .full:
-            isHidden = false
-            contentView.isHidden = false
-            frame = layout.frame
+            // Ra khỏi vùng chạm và thứ tự đọc ngay. Giữ frame cũ để trang không phải dàn lại.
+            isUserInteractionEnabled = false
+            accessibilityElementsHidden = true
+            alpha = 0
+        case .compact, .full:
+            if wasHidden {
+                // Hiện lại đúng chỗ mới thay vì bay ra từ vị trí cũ.
+                UIView.performWithoutAnimation {
+                    isHidden = false
+                    frame = layout.frame
+                    layoutIfNeeded()
+                }
+            } else {
+                isHidden = false
+                frame = layout.frame
+            }
+            isUserInteractionEnabled = true
+            accessibilityElementsHidden = false
+            alpha = 1
+            contentView.isHidden = layout.presentation == .compact
         }
         setNeedsLayout()
+    }
+
+    /// Gọi khi chuyển động bố cục đã xong: khung đang ẩn được gỡ hẳn khỏi hiển thị.
+    func finalizeVisibility() {
+        isHidden = presentation == .hidden
     }
 
     /// Gắn web view hiện tại của phiên (lúc tạo hoặc sau khi xóa dữ liệu).
@@ -144,17 +178,7 @@ final class PaneView: UIView {
             return delegate?.paneViewMenuElements(self) ?? []
         }
 
-        startPage.onSubmit = { [weak session] text in
-            guard let session else { return false }
-            return session.submitAddress(text).destination != nil
-        }
         startPage.onOpen = { [weak session] url in session?.open(url) }
-        startPage.onBeginEditing = { [weak self, weak session] in
-            if let self { delegate?.paneViewDidBeginEditing(self) }
-            return session?.addressDraft
-        }
-        startPage.onDraftChange = { [weak session] draft in session?.addressDraft = draft }
-
         banner.onAction = { [weak session] in session?.performIssueAction() }
         banner.onClose = { [weak session] in session?.dismissIssue() }
     }

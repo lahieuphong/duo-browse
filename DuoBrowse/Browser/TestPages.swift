@@ -1,22 +1,51 @@
 #if DEBUG
 import WebKit
 
-/// Hai trang HTML cục bộ chỉ dùng cho chế độ kiểm thử. Không có trong bản Release.
+/// Trang HTML cục bộ chỉ dùng cho chế độ kiểm thử. Không có trong bản Release.
 ///
-/// Mỗi trang có bài dài, liên kết sang trang kia, ô nhập cố định sát đáy và một mã
-/// `DOC-P<số trang>-<ngẫu nhiên>` đổi mỗi lần tài liệu được tải mới. Nếu mã giữ nguyên
-/// sau các thao tác bố cục thì trang không bị tải lại.
+/// Trang 1 và 2 có bài dài với các mốc đọc, liên kết sang trang kia, ô nhập cố định sát đáy
+/// và một mã `DOC-P<số trang>-<ngẫu nhiên>` đổi mỗi lần tài liệu được tải mới. Nếu mã giữ
+/// nguyên sau các thao tác bố cục thì trang không bị tải lại. Ngoài ra có trang tải chậm,
+/// trang lỗi và trang tự chuyển hướng để kiểm tra tiến độ, lỗi và bản nháp địa chỉ.
 enum TestPages {
     static let scheme = "duobrowse-test"
     static let first = URL(string: "duobrowse-test://local/page1")!
     static let second = URL(string: "duobrowse-test://local/page2")!
+    /// Trả về trang 3 sau `slowDelay` giây.
+    static let slow = URL(string: "duobrowse-test://local/slow")!
+    /// Luôn thất bại với lỗi “không kết nối được máy chủ”.
+    static let failing = URL(string: "duobrowse-test://local/fail")!
+    /// Tự chuyển sang trang 2 sau `redirectDelay` giây bằng `location.replace`, đủ lâu để
+    /// UI test kịp gõ vào ô địa chỉ trước khi trang đổi.
+    static let redirecting = URL(string: "duobrowse-test://local/redirect")!
+    static let slowDelay: TimeInterval = 3
+    static let redirectDelay: TimeInterval = 8
 
     static func html(for url: URL) -> String? {
         switch url.path() {
         case "/page1": page(number: 1, next: second)
         case "/page2": page(number: 2, next: first)
+        case "/slow": page(number: 3, next: first)
+        case "/redirect": redirectPage(to: second)
         default: nil
         }
+    }
+
+    private static func redirectPage(to target: URL) -> String {
+        """
+        <!doctype html>
+        <html lang="vi">
+        <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Đang chuyển hướng</title>
+        <style>:root { color-scheme: light dark; } body { font: -apple-system-body; padding: 16px; }</style>
+        </head>
+        <body>
+        <h1>Đang chuyển hướng</h1>
+        <p>Trang này tự chuyển sang trang thử nghiệm 2.</p>
+        <script>setTimeout(() => location.replace('\(target.absoluteString)'), \(Int(redirectDelay * 1000)));</script>
+        </body>
+        </html>
+        """
     }
 
     private static func page(number: Int, next: URL) -> String {
@@ -55,6 +84,9 @@ enum TestPages {
         <span id="confirmResult"></span></p>
         <p><a id="blank" href="\(next.absoluteString)" target="_blank">Mở liên kết target blank</a></p>
         <p><button id="popup" type="button" onclick="window.open('\(next.absoluteString)', 'popup');">Mở cửa sổ bằng script</button></p>
+        <p>Thử tải: <a id="slow" href="\(slow.absoluteString)">Trang tải chậm</a> ·
+        <a id="fail" href="\(failing.absoluteString)">Trang lỗi</a> ·
+        <a id="redirect" href="\(redirecting.absoluteString)">Trang chuyển hướng</a></p>
         \(sections)
         <p><a href="\(next.absoluteString)">Sang trang tiếp theo (cuối bài)</a></p>
         <p id="sent" aria-live="polite"></p>
@@ -79,11 +111,41 @@ enum TestPages {
 /// Phục vụ trang thử nghiệm qua scheme nội bộ `duobrowse-test:` (trang do app kiểm soát).
 @MainActor
 final class TestPageSchemeHandler: NSObject, WKURLSchemeHandler {
+    /// Tác vụ trang chậm đang chờ trả lời. WebKit dừng tác vụ (người dùng bấm Dừng hoặc điều hướng
+    /// mới) thì tác vụ bị bỏ khỏi đây và không được gọi tiếp.
+    private var pendingSlowTasks = Set<ObjectIdentifier>()
+
     func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
-        guard let url = urlSchemeTask.request.url, let html = TestPages.html(for: url) else {
+        guard let url = urlSchemeTask.request.url else {
+            urlSchemeTask.didFailWithError(URLError(.badURL))
+            return
+        }
+        if url.path() == TestPages.failing.path() {
+            urlSchemeTask.didFailWithError(URLError(.cannotConnectToHost, userInfo: [NSURLErrorFailingURLErrorKey: url]))
+            return
+        }
+        guard let html = TestPages.html(for: url) else {
             urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
             return
         }
+        guard url.path() == TestPages.slow.path() else {
+            respond(to: urlSchemeTask, url: url, html: html)
+            return
+        }
+        let key = ObjectIdentifier(urlSchemeTask)
+        pendingSlowTasks.insert(key)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(TestPages.slowDelay))
+            guard let self, self.pendingSlowTasks.remove(key) != nil else { return }
+            self.respond(to: urlSchemeTask, url: url, html: html)
+        }
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
+        pendingSlowTasks.remove(ObjectIdentifier(urlSchemeTask))
+    }
+
+    private func respond(to task: any WKURLSchemeTask, url: URL, html: String) {
         let data = Data(html.utf8)
         let headers = [
             "Content-Type": "text/html; charset=utf-8",
@@ -92,14 +154,12 @@ final class TestPageSchemeHandler: NSObject, WKURLSchemeHandler {
         ]
         guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)
         else {
-            urlSchemeTask.didFailWithError(URLError(.badServerResponse))
+            task.didFailWithError(URLError(.badServerResponse))
             return
         }
-        urlSchemeTask.didReceive(response)
-        urlSchemeTask.didReceive(data)
-        urlSchemeTask.didFinish()
+        task.didReceive(response)
+        task.didReceive(data)
+        task.didFinish()
     }
-
-    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {}
 }
 #endif

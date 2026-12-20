@@ -8,7 +8,7 @@ DuoBrowse là app iPhone có hai khung duyệt web thật dùng `WKWebView`. Khu
 
 ## 1. Cần gì và mở file nào
 
-- Máy Mac có **Xcode 16 trở lên**. Project đã được kiểm tra với Xcode 26.3 và simulator iPhone 16 Pro Max chạy iOS 18.5.
+- Máy Mac có **Xcode 16 trở lên**. Project đã được kiểm tra với Xcode 26.3 trên simulator iPhone 16 Pro Max (iOS 18.5) và iPhone SE thế hệ 3 (iOS 18.1) để thử màn hình nhỏ.
 - File cần mở: **`DuoBrowse.xcodeproj`** (nhấp đúp, hoặc chạy `open DuoBrowse.xcodeproj`).
 - Scheme dùng chung: **`DuoBrowse`**. Scheme này build app và chạy cả unit test lẫn UI test.
 
@@ -79,28 +79,37 @@ Lưu ý khi dùng Personal Team miễn phí: app chỉ dùng được 7 ngày, s
 
 ## 5. Cách dùng
 
-- **Trang bắt đầu**: nhập địa chỉ hoặc từ khóa, hoặc chọn một lối tắt (Apple Developer, Wikipedia tiếng Việt, Swift.org, MDN). App chỉ kết nối mạng khi bạn chủ động chọn.
-- **Hàng điều khiển của mỗi khung** (đúng một hàng): nhãn A/B, Quay lại, địa chỉ (chỉ hiện tên miền; chạm vào để xem và sửa URL đầy đủ), Tải lại/Dừng, nút **Thêm** (⋯).
-- **Menu Thêm**: Tiến, Phóng to/Chia lại, Đổi chỗ hai khung, Chia đều 50/50, Mở liên kết bên ngoài (Safari), Chia sẻ, Xóa dữ liệu khung này.
-- **Thanh chia**:
-  - Kéo tay nắm ở giữa để đổi tỉ lệ. Mỗi khung được giữ trong khoảng 25–75% của vùng sử dụng được.
-  - Chạm hai lần vào tay nắm để chia lại 50/50.
-  - Với VoiceOver: vuốt lên hoặc xuống để đổi 5% mỗi lần. Thanh chia còn có thao tác tùy chỉnh “Chia đều” và “Đổi chỗ hai khung”.
-  - Chỉ vùng quanh tay nắm nhận cử chỉ kéo; phần còn lại của đường chia vẫn chuyển chạm xuống trang web.
-- **Thanh địa chỉ**:
+- **Thanh công cụ của mỗi khung** (một hàng, giống nhau ở A và B): nhãn A/B, Quay lại, ô địa chỉ, Tải lại/Dừng, nút **Thêm** (⋯). Mọi nút có vùng chạm 44 × 44 pt. Khi khung quá hẹp, Quay lại chuyển vào menu Thêm.
+- **Khung đang dùng**: khung vừa được chạm, cuộn hoặc dùng thanh công cụ có nhãn chữ đậm trên nền xanh; khung kia có nhãn viền. Trang của khung kia không bị làm mờ, và lần chạm đầu tiên vào khung đó vẫn có tác dụng (ví dụ mở liên kết ngay). Tải nền hay chuyển hướng không đổi khung đang dùng.
+- **Trang bắt đầu**: các lối tắt (Apple Developer, Wikipedia tiếng Việt, Swift.org, MDN) nằm gọn ngay dưới ô địa chỉ. Muốn mở địa chỉ hoặc tìm kiếm, dùng ô địa chỉ của khung. App chỉ kết nối mạng khi bạn chọn lối tắt hoặc bấm Đi.
+- **Ô địa chỉ**:
+  - Khi đọc, ô chỉ hiện tên miền thật của trang. Chạm một lần để sửa: URL đầy đủ hiện ra và được chọn hết, các nút phụ thu lại, nút **Hủy** xuất hiện ngay trong hàng. Trang web không bị đẩy khi bắt đầu sửa.
+  - Chữ đang gõ là bản nháp riêng của từng khung: trang chuyển hướng giữa chừng không xóa nó. **Hủy** trả về địa chỉ thật mới nhất; **Đi** mở đúng một lần ở đúng khung.
   - `apple.com` sẽ được mở thành `https://apple.com`. `thời tiết Huế` sẽ được tìm trên Google, với truy vấn được mã hóa bằng `URLComponents`.
-  - Địa chỉ `http://` bị chặn; banner báo lỗi có nút **Thử HTTPS**.
-  - `javascript:`, `data:`, `file:`, các scheme lạ và URL chứa tên đăng nhập hoặc mật khẩu đều bị chặn, và không bao giờ được gửi sang công cụ tìm kiếm.
+  - Địa chỉ `http://` bị chặn; thông báo có nút **Thử HTTPS**. `javascript:`, `data:`, `file:`, các scheme lạ và URL chứa tên đăng nhập hoặc mật khẩu đều bị chặn, và không bao giờ được gửi sang công cụ tìm kiếm.
+- **Tiến độ và lỗi**: đường tiến độ 2 pt ngay dưới thanh công cụ chỉ hiện khi trang tải lâu hơn khoảng 0,14 giây, và ẩn ngay khi tải xong, dừng hoặc lỗi. **Dừng** có tác dụng ngay. Lỗi tải hiện thành thông báo ngắn có **Thử lại** ở đúng khung đó; khung kia không bị chặn. Dừng tải không bị coi là lỗi.
+- **Menu Thêm**, theo nhóm: điều hướng (Tiến); bố cục (Phóng to/Chia lại, Đổi chỗ, Chia đều); chia sẻ (Chia sẻ, Mở liên kết bên ngoài); cuối cùng là **Xóa dữ liệu khung A** hoặc **Xóa dữ liệu khung B**, luôn đúng tên hồ sơ kể cả sau khi đổi chỗ.
+- **Thanh chia**:
+  - Chia dọc thì A/B trên–dưới, xoay ngang thì trái–phải. Tay nắm 36 × 5 pt xoay theo trục.
+  - Kéo tay nắm để đổi tỉ lệ. Khi kéo, tay nắm đậm lên và một nhãn tạm như “40/60” (theo thứ tự trên/trái trước) hiện cạnh tay nắm. Mỗi khung được giữ trong khoảng 25–75% và không nhỏ hơn kích thước tối thiểu.
+  - Thả cách mốc giữa tối đa 2 điểm phần trăm thì tự căn về 50/50, kèm một rung nhẹ. Chạm hai lần vào tay nắm hoặc chọn **Chia đều** cũng về 50/50.
+  - Vùng kéo chỉ nới rộng quanh tay nắm và không đè lên nút của thanh công cụ. Cuộn, chọn chữ, thu phóng hay vuốt cạnh để quay lại ở chỗ khác vẫn đến trang web.
+  - Xoay máy, chuyển app xuống nền hoặc hệ thống hủy cử chỉ giữa lúc kéo: nhãn tạm biến mất và bố cục trở về như trước khi kéo. Tỉ lệ chỉ được lưu sau một thao tác hoàn tất.
+  - Với VoiceOver: vuốt lên hoặc xuống để đổi 5% mỗi lần. Giá trị đọc ra gồm tên và tỉ lệ từng khung, ví dụ “Khung trên B 65%, khung dưới A 35%”. Thanh chia có thao tác tùy chỉnh “Chia đều” và “Đổi chỗ hai khung”.
+- **Đổi chỗ**: hai phiên đổi vị trí và mỗi phiên mang theo phần diện tích của mình (giữ quy ước của bản 01). Ví dụ A trên 35% / B dưới 65% thành B trên 65% / A dưới 35%.
+- **Phóng to**: khung còn lại được ẩn hẳn khỏi màn hình, VoiceOver và vùng chạm. Trang của nó vẫn giữ nguyên trạng thái. Nút Chia lại luôn có trên thanh công cụ.
 - **Bàn phím**:
-  - Khi gõ ở một khung, nếu khung đó quá thấp thì app nới khung ra. Nếu vẫn không đủ chỗ, khung kia thu lại chỉ còn hàng điều khiển.
-  - Đóng bàn phím xong, bố cục trở về đúng như trước. Tỉ lệ tạm thời lúc có bàn phím không được lưu.
+  - Bố cục tránh bàn phím được tính riêng, tách khỏi tỉ lệ bạn đã chọn. Ô đang nhập được ưu tiên; nếu không đủ chỗ, khung kia thu lại thành một hàng nhưng nhãn A/B vẫn nhìn thấy. Trên iPhone màn hình nhỏ (như iPhone SE), việc này xảy ra mỗi khi bàn phím mở; chạm ô địa chỉ trên hàng đó để chuyển thẳng sang khung kia mà không phải đóng bàn phím.
+  - Chuyển từ ô nhập A sang ô nhập B thì bố cục chuyển thẳng, không nhảy về 50/50 ở giữa.
+  - Đóng bàn phím thì về đúng tỉ lệ đã chọn. Nếu trong lúc có bàn phím bạn chủ động kéo thanh chia hoặc chọn Chia đều, lựa chọn đó được giữ và lưu. Bố cục tránh bàn phím không bao giờ được lưu, và không làm thoát chế độ phóng to.
   - Trục chia chỉ phụ thuộc vào việc iPhone đang dọc hay ngang, không đổi khi bàn phím mở.
+- **Chuyển động**: đổi nhãn khoảng 0,12 giây, căn giữa 0,18 giây, phóng to/chia lại 0,24 giây. Chuyển động bị ngắt giữa chừng sẽ tiếp tục từ trạng thái đang hiển thị. Khi bật *Giảm chuyển động*, app bỏ trượt, phóng và nảy nhưng vẫn kéo trực tiếp được. App không dùng nền trong suốt nên *Giảm độ trong suốt* không làm thay đổi gì. Hỗ trợ giao diện sáng/tối và chữ lớn (thanh công cụ vẫn một hàng).
 
 ## 6. Dữ liệu và quyền riêng tư
 
 - Mỗi khung dùng một `WKWebsiteDataStore(forIdentifier:)` riêng. Hai UUID được tạo đúng một lần, lưu trong `UserDefaults` và giữ nguyên qua các lần mở app. Nếu dữ liệu lưu bị hỏng hoặc hai UUID trùng nhau, app tự tạo lại.
 - App chỉ lưu bốn giá trị: hai UUID, thứ tự hai khung và tỉ lệ chia. App **không** lưu URL, lịch sử hay dữ liệu form.
-- **Xóa dữ liệu khung này**: app hỏi xác nhận, dừng trang, sau đó chỉ xóa kho dữ liệu của khung đó (cookie, bộ nhớ đệm, lưu trữ) và tạo lại `WKWebView`, nên lịch sử của khung cũng sạch. Khung còn lại không bị ảnh hưởng.
+- **Xóa dữ liệu khung A** (hoặc **khung B**): app hỏi xác nhận, dừng trang, sau đó chỉ xóa kho dữ liệu của khung đó (cookie, bộ nhớ đệm, lưu trữ) và tạo lại `WKWebView`, nên lịch sử của khung cũng sạch. Khung còn lại không bị ảnh hưởng.
 - Log chỉ ghi tên khung và mã lỗi; không ghi URL, cookie, nội dung trang hay dữ liệu nhập. App không chèn script vào website.
 - Camera và micro luôn bị từ chối. App không xin quyền vị trí và không chạy ở chế độ nền.
 - `PrivacyInfo.xcprivacy` khai báo việc dùng `UserDefaults` với lý do `CA92.1`. App không thu thập hay theo dõi dữ liệu.
@@ -116,14 +125,16 @@ Lưu ý khi dùng Personal Team miễn phí: app chỉ dùng được 7 ngày, s
 | `DuoBrowse/Model/BrowserState.swift` | Trạng thái hiển thị của mỗi khung và các banner lỗi |
 | `DuoBrowse/Browser/BrowserSession.swift` | Một phiên WebKit: theo dõi KVO, `WKNavigationDelegate`, `WKUIDelegate`, xóa dữ liệu |
 | `DuoBrowse/Browser/WebViewFactory.swift` | Tạo `WKWebViewConfiguration` với kho dữ liệu riêng; `WebsiteDataCleaner` |
-| `DuoBrowse/Browser/TestPages.swift` | Hai trang HTML cục bộ, **chỉ có trong bản Debug** khi chạy UI test |
-| `DuoBrowse/UI/SplitBrowserViewController.swift` | Bố cục hai khung, thanh chia, bàn phím, menu |
-| `DuoBrowse/UI/PaneView.swift`, `PaneHeaderView.swift` | Một khung và hàng điều khiển của nó |
-| `DuoBrowse/UI/DividerView.swift`, `StartPageView.swift`, `IssueBannerView.swift` | Thanh chia, trang bắt đầu, banner lỗi |
+| `DuoBrowse/Browser/TestPages.swift` | Trang HTML cục bộ (hai trang dài, trang tải chậm, trang lỗi, trang chuyển hướng), **chỉ có trong bản Debug** khi chạy UI test |
+| `DuoBrowse/UI/SplitBrowserViewController.swift` | Bố cục hai khung, chuyển động ngắt được, khung đang dùng, thanh chia, bàn phím, menu |
+| `DuoBrowse/UI/PaneView.swift`, `PaneHeaderView.swift` | Một khung và thanh công cụ dùng chung của nó |
+| `DuoBrowse/UI/DividerView.swift`, `StartPageView.swift`, `IssueBannerView.swift` | Thanh chia, trang bắt đầu, thông báo lỗi |
+| `DuoBrowse/UI/Design.swift` | Khoảng cách, kích thước, thời lượng chuyển động, màu hệ thống; chính sách Giảm chuyển động |
+| `DuoBrowse/UI/LoadingProgressPresenter.swift` | Quyết định khi nào hiện đường tiến độ (trễ 0,14 giây, bỏ hẹn giờ cũ) |
 | `DuoBrowseTests/` | Unit test và test cookie WebKit |
 | `DuoBrowseUITests/` | UI test dùng trang cục bộ, không cần Internet |
 
-App chỉ có **một lớp** xử lý khoảng trống bàn phím: đáy vùng chứa hai khung bám vào `view.keyboardLayoutGuide`. Phần SwiftUI bỏ qua safe area để không đẩy nội dung lên lần thứ hai.
+App chỉ có **một lớp** xử lý khoảng trống bàn phím: ràng buộc đáy của vùng chứa hai khung, đặt theo khung bàn phím trong thông báo `keyboardWillChangeFrame` (gồm cả thanh Xong/∧/∨ của WebKit) và chạy cùng chuyển động của bàn phím. App không dùng `keyboardLayoutGuide` vì sau khi xoay máy lúc bàn phím đang mở, guide bỏ mất thanh phụ kiện đó và ô nhập sát đáy bị che. Phần SwiftUI bỏ qua safe area để không đẩy nội dung lên lần thứ hai.
 
 ## 8. Kiểm thử
 
@@ -131,23 +142,24 @@ App chỉ có **một lớp** xử lý khoảng trống bàn phím: đáy vùng 
 
 - **Unit test**:
   - Phân loại URL và tìm kiếm tiếng Việt, chuỗi nguy hiểm, URL có query.
-  - Giới hạn tỉ lệ, đổi chỗ, phóng to, khôi phục tỉ lệ sau khi đóng bàn phím, tính frame.
-  - UUID khác nhau và ổn định khi khởi tạo lại.
-  - Banner lỗi: không có Thử lại cho POST; không báo lỗi khi người dùng chủ động dừng.
-- **Test WebKit**:
-  - Dùng hai kho dữ liệu thử nghiệm riêng. Đặt cookie cùng tên, domain và path nhưng khác giá trị cho mỗi kho, đọc lại đúng từng bên.
-  - Xóa A rồi xác nhận B còn nguyên.
-  - Kiểm tra điều hướng, xóa dữ liệu của phiên, nút Thử lại sau khi tiến trình WebContent dừng, và rò rỉ đối tượng sau khi phiên được giải phóng.
-  - Dữ liệu thử được dọn sau khi chạy.
-- **UI test** (dùng scheme nội bộ `duobrowse-test:` và đợi theo điều kiện, không dùng sleep):
-  - Bài kiểm tra quan trọng: cuộn A, gõ nháp ở B, đóng bàn phím, kéo thanh chia, đổi chỗ, phóng to B rồi chia lại. Mã tài liệu không đổi, nội dung đã gõ còn nguyên, Back/Forward chỉ đổi đúng khung.
-  - Kéo và đổi chỗ 20 lần.
-  - Giới hạn 25–75%, chạm hai lần để chia đều.
-  - Bàn phím ở ô địa chỉ và ở input sát đáy của cả hai khung.
-  - Xoay màn hình và chuyển app xuống nền.
-  - Địa chỉ bị chặn; `target=_blank`; popup do script mở; hộp thoại `confirm` của JavaScript; xóa dữ liệu khung A.
+  - Bố cục: giới hạn 25–75%, căn giữa khi thả trong ±2 điểm, nhãn tỉ lệ, hủy kéo, đổi chỗ, phóng to, bố cục tránh bàn phím (không dịch nội dung khi sửa địa chỉ, giữ tỉ lệ đã chọn, không lưu bố cục tạm).
+  - Đường tiến độ: tải nhanh không hiện, tải chậm hiện, dừng ẩn ngay, hẹn giờ cũ không làm hiện lại.
+  - Màn hình hai khung trong app host: VoiceOver tăng/giảm 5%, tên và tỉ lệ sau đổi chỗ, nhóm menu, tên lệnh xóa sau đổi chỗ, khung đang dùng, giải phóng bộ nhớ.
+  - UUID khác nhau và ổn định khi khởi tạo lại; thông báo lỗi (không có Thử lại cho POST, không báo lỗi khi người dùng dừng).
+- **Test WebKit**: cookie cùng tên, domain, path ở hai kho thử nghiệm riêng; xóa A thì B còn nguyên; điều hướng, xóa dữ liệu của phiên, Thử lại sau khi tiến trình WebContent dừng. Dữ liệu thử được dọn sau khi chạy.
+- **UI test** (scheme nội bộ `duobrowse-test:`, chờ theo điều kiện, không dùng sleep):
+  - `QAUITests`: QA01 giữ trang, bản nháp, lịch sử, vị trí đọc qua 35/65, đổi chỗ, phóng to, chia lại, xoay; QA02 chạm đầu tiên và cử chỉ gần thanh chia; QA03 các mốc 25/35/49/50/51/65/75, chạm hai lần, lưu tỉ lệ khi mở lại app, 20 vòng kéo/đổi chỗ/phóng to/chia lại; QA04 bàn phím; QA05 tiến độ, Dừng, Tải lại, lỗi một bên; QA06 giao diện tối, Giảm chuyển động, chữ lớn.
+  - `DuoBrowseUITests`: khởi động, bàn phím ở ô địa chỉ và ô nhập sát đáy, xoay và chuyển nền, địa chỉ bị chặn, `target=_blank`, popup do script mở, `confirm` của JavaScript, xóa dữ liệu khung A sau khi đổi chỗ.
 
-Muốn xem tận mắt các trang thử nghiệm trong bản Debug, thêm đối số `-DuoBrowseUITesting` vào *Product › Scheme › Edit Scheme… › Run › Arguments*. Khi có đối số này, trang bắt đầu hiện thêm “Trang thử nghiệm 1/2” và app dùng nơi lưu cài đặt riêng cho chế độ test. Bản Release không chứa các trang này.
+Muốn xem tận mắt các trang thử nghiệm trong bản Debug, thêm đối số `-DuoBrowseUITesting` vào *Product › Scheme › Edit Scheme… › Run › Arguments*. Khi có đối số này, trang bắt đầu hiện thêm “Trang thử nghiệm 1/2” và app dùng nơi lưu cài đặt riêng cho chế độ test. Đi kèm đối số đó còn có (chỉ bản Debug):
+
+| Đối số | Tác dụng |
+| --- | --- |
+| `-DuoBrowseKeepLayout` | Giữ tỉ lệ và thứ tự đã lưu (mặc định chế độ test luôn bắt đầu từ 50/50) |
+| `-DuoBrowseReduceMotion` | Chạy như khi bật *Giảm chuyển động* |
+| `-DuoBrowseDarkAppearance` | Ép giao diện tối (simulator không phải lúc nào cũng áp dụng giao diện hệ thống cho app) |
+
+Bản Release không chứa các trang và đối số này.
 
 ### Thử tay (nên làm trên iPhone thật)
 
@@ -159,9 +171,10 @@ Không dùng tài khoản cá nhân hay dữ liệu thật; nếu cần đăng n
 4. Xoay ngang rồi dọc khi đang đọc giữa trang; chuyển app xuống nền rồi quay lại.
 5. Bật Chế độ máy bay, bấm Tải lại để thấy banner **Thử lại** ở đúng khung, sau đó tắt Chế độ máy bay và bấm **Thử lại**.
 6. Gửi một form POST thử, rồi bấm Tải lại: app tải lại bằng GET và không gửi lại form.
-7. Đăng nhập cùng một website bằng hai tài khoản thử ở hai khung. Dùng **Xóa dữ liệu khung này** ở A, xác nhận B vẫn còn đăng nhập.
+7. Đăng nhập cùng một website bằng hai tài khoản thử ở hai khung. Dùng **Xóa dữ liệu khung A**, xác nhận B vẫn còn đăng nhập.
 8. Phát một video có `playsinline` trong khung.
-9. Bật VoiceOver và điều chỉnh thanh chia.
+9. Bật VoiceOver và điều chỉnh thanh chia: mỗi lần vuốt đổi 5%, và sau khi đổi chỗ, giá trị đọc ra phải nêu đúng tên khung.
+10. Kéo thanh chia thả gần giữa: phải căn về 50/50 với đúng một rung nhẹ.
 
 ## 9. Giới hạn đã biết
 

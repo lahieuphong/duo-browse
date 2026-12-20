@@ -4,12 +4,23 @@ import XCTest
 /// Mọi bước chờ đều là chờ theo điều kiện, không có sleep cố định.
 @MainActor
 struct BrowserScreen {
+    /// Chiều cao thanh công cụ (hàng 48 pt + đường tiến độ 2 pt) ở cỡ chữ mặc định.
+    static let headerHeight: CGFloat = 50
+    static let dividerThickness: CGFloat = 8
+
     let app: XCUIApplication
 
-    static func launch() -> BrowserScreen {
+    /// Mở app ở chế độ kiểm thử. `keepLayout`: giữ tỉ lệ đã lưu từ lần chạy trước (kiểm tra mở lại app).
+    static func launch(
+        keepLayout: Bool = false, reduceMotion: Bool = false, dark: Bool = false, extraArguments: [String] = []
+    ) -> BrowserScreen {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchArguments += ["-DuoBrowseUITesting"]
+        if keepLayout { app.launchArguments.append("-DuoBrowseKeepLayout") }
+        if reduceMotion { app.launchArguments.append("-DuoBrowseReduceMotion") }
+        if dark { app.launchArguments.append("-DuoBrowseDarkAppearance") }
+        app.launchArguments += extraArguments
         app.launch()
         let screen = BrowserScreen(app: app)
         XCTAssertTrue(screen.button("more.A").waitForExistence(timeout: 15), "App chưa hiện hai khung")
@@ -21,35 +32,97 @@ struct BrowserScreen {
     func webView(_ pane: String) -> XCUIElement { app.webViews["webView.\(pane)"] }
     func button(_ identifier: String) -> XCUIElement { app.buttons[identifier] }
     func address(_ pane: String) -> XCUIElement { app.textFields["address.\(pane)"] }
+    func badge(_ pane: String) -> XCUIElement { app.staticTexts["badge.\(pane)"] }
+    func progress(_ pane: String) -> XCUIElement { app.progressIndicators["progress.\(pane)"] }
     func pageInput(_ pane: String) -> XCUIElement { webView(pane).textFields.firstMatch }
     func bannerTitle(_ pane: String) -> XCUIElement { app.staticTexts["banner.title.\(pane)"] }
     var divider: XCUIElement { app.descendants(matching: .any).matching(identifier: "divider").firstMatch }
     var keyboard: XCUIElement { app.keyboards.firstMatch }
     /// Nút Xong/Done trên thanh phụ kiện biểu mẫu của WebKit (tên theo ngôn ngữ hệ thống).
+    /// Sau khi con trỏ chuyển từ web view này sang web view kia, thanh phụ kiện cũ có thể còn trong
+    /// cây trợ năng nhưng không nhìn thấy, nên ưu tiên nút đang chạm được.
     var keyboardDoneButton: XCUIElement {
-        app.toolbars.buttons.matching(NSPredicate(format: "label IN %@", ["Xong", "Done"])).firstMatch
+        let candidates = doneButtonCandidates
+        return candidates.allElementsBoundByIndex.first { $0.isHittable } ?? candidates.firstMatch
+    }
+
+    /// Có nút Xong/Done đang nhìn thấy (bàn phím của trang web đang mở).
+    var hasVisibleKeyboardDoneButton: Bool {
+        doneButtonCandidates.allElementsBoundByIndex.contains { $0.isHittable }
+    }
+
+    private var doneButtonCandidates: XCUIElementQuery {
+        app.toolbars.buttons.matching(NSPredicate(format: "label IN %@", ["Xong", "Done"]))
     }
 
     func heading(_ text: String, in pane: String) -> XCUIElement {
         webView(pane).staticTexts[text].firstMatch
     }
 
+    func link(_ text: String, in pane: String) -> XCUIElement {
+        webView(pane).links[text].firstMatch
+    }
+
+    /// Nhãn A/B của khung vừa nhận tương tác có giá trị trợ năng “đang chọn”.
+    func isActive(_ pane: String) -> Bool { (badge(pane).value as? String) == "đang chọn" }
+
     // MARK: Thao tác
 
+    /// Mở trang thử nghiệm bằng lối tắt. Đây là bước chuẩn bị, không phải phép kiểm tra chạm đầu tiên
+    /// (QA02 kiểm tra riêng): trên simulator, chạm tổng hợp ngay sau khi app mở hoặc khi WebKit vừa
+    /// khởi động tiến trình đôi khi không tới app, nên thử lại đúng một lần nếu trang chưa mở.
     func open(testPage page: Int, in pane: String, file: StaticString = #filePath, line: UInt = #line) {
         let shortcut = button("shortcut.test\(page).\(pane)")
         XCTAssertTrue(shortcut.waitForExistence(timeout: 10), "Thiếu lối tắt trang thử nghiệm", file: file, line: line)
         shortcut.tap()
+        if !documentCodeElement(in: pane, page: page).waitForExistence(timeout: 6), shortcut.exists {
+            shortcut.tap()
+        }
+        _ = documentCode(in: pane, page: page, file: file, line: line)
+    }
+
+    /// Trang thử nghiệm có thanh nhập cố định ở đáy. Trên iPhone nhỏ, khung thấp nên liên kết hoặc nút
+    /// ở cuối phần đầu trang có thể nằm dưới thanh đó: cuộn trang từng đoạn ngắn cho tới khi phần tử
+    /// nằm hẳn phía trên thanh nhập. Trên màn hình đủ cao thì không cuộn.
+    func revealAbovePageInput(_ element: XCUIElement, in pane: String) {
+        let web = webView(pane)
+        for _ in 0..<4 {
+            let input = pageInput(pane)
+            guard element.exists, input.exists, element.frame.maxY > input.frame.minY - 12 else { return }
+            web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+                .press(forDuration: 0.05, thenDragTo: web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)))
+        }
+    }
+
+    /// Chạm một liên kết hoặc nút trong trang, sau khi chắc chắn nó không bị thanh nhập che.
+    func tapInPage(_ element: XCUIElement, in pane: String) {
+        revealAbovePageInput(element, in: pane)
+        element.tap()
+    }
+
+    /// Theo một liên kết để chuẩn bị trạng thái (thử lại một lần như `open(testPage:in:)`).
+    func follow(_ linkText: String, in pane: String, toPage page: Int, file: StaticString = #filePath, line: UInt = #line) {
+        let target = link(linkText, in: pane)
+        tapInPage(target, in: pane)
+        if !documentCodeElement(in: pane, page: page).waitForExistence(timeout: 6), target.exists {
+            target.tap()
+        }
         _ = documentCode(in: pane, page: page, file: file, line: line)
     }
 
     /// Mã `DOC-P<trang>-XXXXXXXX` do trang tạo mỗi lần tài liệu được tải mới.
-    func documentCode(in pane: String, page: Int, file: StaticString = #filePath, line: UInt = #line) -> String {
-        let predicate = NSPredicate(format: "label MATCHES %@", "DOC-P\(page)-[0-9A-F]{8}")
-        let element = webView(pane).staticTexts.matching(predicate).firstMatch
-        XCTAssertTrue(element.waitForExistence(timeout: 15),
+    func documentCode(
+        in pane: String, page: Int, timeout: TimeInterval = 15, file: StaticString = #filePath, line: UInt = #line
+    ) -> String {
+        let element = documentCodeElement(in: pane, page: page)
+        XCTAssertTrue(element.waitForExistence(timeout: timeout),
                       "Không thấy mã tài liệu trang \(page) ở khung \(pane)", file: file, line: line)
         return element.label
+    }
+
+    func documentCodeElement(in pane: String, page: Int) -> XCUIElement {
+        let predicate = NSPredicate(format: "label MATCHES %@", "DOC-P\(page)-[0-9A-F]{8}")
+        return webView(pane).staticTexts.matching(predicate).firstMatch
     }
 
     func menu(_ pane: String, choose title: String, file: StaticString = #filePath, line: UInt = #line) {
@@ -70,31 +143,25 @@ struct BrowserScreen {
         XCTAssertTrue(cancel.exists, "Ô địa chỉ khung \(pane) chưa vào chế độ sửa", file: file, line: line)
     }
 
-    func dragDivider(by offset: CGFloat) {
-        let start = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        let isVertical = webView("A").exists && webView("B").exists
-            ? abs(webView("A").frame.minX - webView("B").frame.minX) < 1
-            : true
-        let end = start.withOffset(isVertical ? CGVector(dx: 0, dy: offset) : CGVector(dx: offset, dy: 0))
-        start.press(forDuration: 0.15, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
-    }
-
     func typeInPageInput(_ pane: String, text: String, file: StaticString = #filePath, line: UInt = #line) {
         let input = pageInput(pane)
         XCTAssertTrue(input.waitForExistence(timeout: 10), file: file, line: line)
         input.tap()
+        if !keyboard.waitForExistence(timeout: 4), !hasVisibleKeyboardDoneButton {
+            // Cùng lý do với `open(testPage:in:)`: chạm tổng hợp có thể không tới khi trang vừa tải.
+            input.tap()
+        }
         waitUntil("ô nhập ở khung \(pane) chưa nhận bàn phím", file: file, line: line) {
-            keyboard.exists || keyboardDoneButton.exists
+            keyboard.exists || hasVisibleKeyboardDoneButton
         }
         input.typeText(text)
     }
 
     /// Đóng bàn phím bằng nút Xong/Done của thanh phụ kiện biểu mẫu WebKit.
     func dismissWebKeyboard(file: StaticString = #filePath, line: UInt = #line) {
-        let done = keyboardDoneButton
-        XCTAssertTrue(done.waitForExistence(timeout: 5), "Không thấy nút Xong/Done", file: file, line: line)
-        done.tap()
-        waitUntil("bàn phím chưa đóng", file: file, line: line) { !done.exists && !keyboard.exists }
+        waitUntil(timeout: 5, "Không thấy nút Xong/Done", file: file, line: line) { hasVisibleKeyboardDoneButton }
+        keyboardDoneButton.tap()
+        waitUntil("bàn phím chưa đóng", file: file, line: line) { !hasVisibleKeyboardDoneButton && !keyboard.exists }
     }
 
     func waitUntil(
@@ -112,12 +179,112 @@ struct BrowserScreen {
         }
     }
 
-    /// Tỉ lệ của khung A trên tổng chiều cao hai khung (mỗi khung = hàng điều khiển + web).
-    func shareOfA(headerHeight: CGFloat = 44) -> CGFloat {
-        let a = webView("A").frame.height + headerHeight
-        let b = webView("B").frame.height + headerHeight
+    /// Mở lại app (kết thúc tiến trình rồi khởi chạy), giữ tỉ lệ đã lưu.
+    func relaunchKeepingLayout() -> BrowserScreen {
+        app.terminate()
+        return BrowserScreen.launch(keepLayout: true)
+    }
+
+    // MARK: Thanh chia và tỉ lệ
+
+    var isVertical: Bool { app.windows.firstMatch.frame.height > app.windows.firstMatch.frame.width }
+
+    /// Tỉ lệ theo thứ tự nhìn, đọc từ giá trị trợ năng của thanh chia,
+    /// ví dụ “Khung trên A 35%, khung dưới B 65%” → ("A", 35, "B", 65).
+    func dividerReading(file: StaticString = #filePath, line: UInt = #line)
+        -> (first: String, firstPercent: Int, second: String, secondPercent: Int)? {
+        guard let value = divider.value as? String else {
+            XCTFail("Thanh chia không có giá trị trợ năng", file: file, line: line)
+            return nil
+        }
+        let regex = /^Khung (?:trên|trái) ([AB]) (\d+)%, khung (?:dưới|phải) ([AB]) (\d+)%$/
+        guard let match = value.firstMatch(of: regex) else {
+            XCTFail("Giá trị thanh chia không đúng mẫu: \(value)", file: file, line: line)
+            return nil
+        }
+        return (String(match.1), Int(match.2) ?? -1, String(match.3), Int(match.4) ?? -1)
+    }
+
+    /// Phần trăm của khung ở vị trí đầu (trên/trái) theo thanh chia.
+    func firstPercent(file: StaticString = #filePath, line: UInt = #line) -> Int {
+        dividerReading(file: file, line: line)?.firstPercent ?? -1
+    }
+
+    /// Chờ tới khi khung ở vị trí đầu chiếm tỉ lệ trong `expected`; nếu hết giờ, báo cả giá trị thực.
+    func waitForFirstPercent(
+        _ expected: ClosedRange<Int>, _ message: String, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let deadline = Date().addingTimeInterval(10)
+        var current = firstPercent(file: file, line: line)
+        while !expected.contains(current) {
+            guard Date() < deadline else {
+                XCTFail("Hết thời gian chờ: \(message) (đang là \(current)%)", file: file, line: line)
+                return
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            current = firstPercent(file: file, line: line)
+        }
+    }
+
+    /// Vùng chứa hai khung (từ mép trên khung đầu tới mép dưới khung sau), suy ra từ hai web view.
+    private func containerSpan() -> (start: CGFloat, length: CGFloat) {
+        let a = webView("A").frame
+        let b = webView("B").frame
+        if isVertical {
+            let top = min(a.minY, b.minY) - Self.headerHeight
+            return (top, max(a.maxY, b.maxY) - top)
+        }
+        let left = min(a.minX, b.minX)
+        return (left, max(a.maxX, b.maxX) - left)
+    }
+
+    /// Kéo thanh chia (cần hai trang đã mở) sao cho khung ở vị trí đầu chiếm `fraction`.
+    /// Kéo từ tâm tay nắm, giữ một nhịp ở cuối để không có quán tính.
+    func dragDivider(toFirstFraction fraction: CGFloat) {
+        let span = containerSpan()
+        let usable = span.length - Self.dividerThickness
+        let target = span.start + Self.dividerThickness / 2 + usable * fraction
+        let frame = divider.frame
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let start = origin.withOffset(CGVector(dx: frame.midX, dy: frame.midY))
+        let end = isVertical
+            ? origin.withOffset(CGVector(dx: frame.midX, dy: target))
+            : origin.withOffset(CGVector(dx: target, dy: frame.midY))
+        start.press(forDuration: 0.2, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+    }
+
+    func dragDivider(by offset: CGFloat) {
+        let frame = divider.frame
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let start = origin.withOffset(CGVector(dx: frame.midX, dy: frame.midY))
+        let end = start.withOffset(isVertical ? CGVector(dx: 0, dy: offset) : CGVector(dx: offset, dy: 0))
+        start.press(forDuration: 0.2, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+    }
+
+    /// Tỉ lệ của khung A trên tổng chiều dài hai khung (mỗi khung = thanh công cụ + web khi chia dọc).
+    func shareOfA() -> CGFloat {
+        if isVertical {
+            let a = webView("A").frame.height + Self.headerHeight
+            let b = webView("B").frame.height + Self.headerHeight
+            return a / (a + b)
+        }
+        let a = webView("A").frame.width
+        let b = webView("B").frame.width
         return a / (a + b)
     }
 
     func isAOnTop() -> Bool { webView("A").frame.minY < webView("B").frame.minY }
+}
+
+extension XCUIElement {
+    /// Xóa nội dung của ô đang sửa (bằng nút xóa của UITextField nếu có) rồi gõ chuỗi mới.
+    func clearAndType(_ text: String) {
+        let clearButton = buttons.firstMatch
+        if clearButton.exists {
+            clearButton.tap()
+        } else if let current = value as? String, !current.isEmpty {
+            typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+        }
+        typeText(text)
+    }
 }

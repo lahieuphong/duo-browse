@@ -1,8 +1,10 @@
 import UIKit
 
-/// Trang bắt đầu gọn của một khung: ô nhập và lối tắt. Không kết nối mạng cho tới khi
-/// người dùng chọn lối tắt hoặc bấm Đi.
-final class StartPageView: UIView, UITextFieldDelegate {
+/// Trang bắt đầu gọn của một khung: chỉ có lối tắt, căn ngay dưới thanh địa chỉ.
+///
+/// Ô nhập duy nhất của khung là thanh địa chỉ ở hàng điều khiển (không lặp hai ô tìm kiếm).
+/// Không kết nối mạng, không lấy gợi ý hay favicon cho tới khi người dùng chọn lối tắt hoặc bấm Đi.
+final class StartPageView: UIView {
     struct Shortcut: Sendable {
         let key: String
         let title: String
@@ -36,56 +38,24 @@ final class StartPageView: UIView, UITextFieldDelegate {
         return items
     }
 
-    let field: AddressTextField
-    var onSubmit: (@MainActor (String) -> Bool)?
     var onOpen: (@MainActor (URL) -> Void)?
-    /// Trả về bản nháp hiện có của phiên khi ô bắt đầu nhập.
-    var onBeginEditing: (@MainActor () -> String?)?
-    var onDraftChange: (@MainActor (String?) -> Void)?
 
     private let scrollView = UIScrollView()
     private var shortcutButtons: [UIButton] = []
 
     init(sessionID: SessionID, shortcuts: [Shortcut]) {
-        field = AddressTextField(identifier: "start.field.\(sessionID.rawValue)",
-                                 accessibilityLabel: "Tìm kiếm hoặc nhập địa chỉ cho khung \(sessionID.label)")
         super.init(frame: .zero)
-        backgroundColor = .systemBackground
+        backgroundColor = Design.Palette.contentBackground
+        accessibilityIdentifier = "start.\(sessionID.rawValue)"
 
         scrollView.alwaysBounceVertical = true
-        scrollView.keyboardDismissMode = .onDrag
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scrollView)
 
-        let title = UILabel()
-        title.text = "Khung \(sessionID.label)"
-        title.font = .preferredFont(forTextStyle: .title2)
-        title.adjustsFontForContentSizeCategory = true
-        title.accessibilityTraits = .header
-
-        let subtitle = UILabel()
-        subtitle.text = "Hồ sơ riêng: cookie và đăng nhập không dùng chung với khung \(sessionID.other.label)."
-        subtitle.font = .preferredFont(forTextStyle: .footnote)
-        subtitle.adjustsFontForContentSizeCategory = true
-        subtitle.textColor = .secondaryLabel
-        subtitle.numberOfLines = 0
-
-        field.delegate = self
-        field.addTarget(self, action: #selector(fieldChanged), for: .editingChanged)
-
-        let shortcutsLabel = UILabel()
-        shortcutsLabel.text = "Lối tắt"
-        shortcutsLabel.font = .preferredFont(forTextStyle: .headline)
-        shortcutsLabel.adjustsFontForContentSizeCategory = true
-        shortcutsLabel.accessibilityTraits = .header
-
-        let stack = UIStackView(arrangedSubviews: [title, subtitle, field, shortcutsLabel])
+        let stack = UIStackView()
         stack.axis = .vertical
-        stack.spacing = 10
-        stack.setCustomSpacing(4, after: title)
-        stack.setCustomSpacing(18, after: field)
-
+        stack.spacing = Design.Spacing.s
         for shortcut in shortcuts {
             let button = Self.makeButton(for: shortcut, sessionID: sessionID)
             button.addAction(UIAction { [weak self] _ in self?.onOpen?(shortcut.url) }, for: .primaryActionTriggered)
@@ -93,33 +63,34 @@ final class StartPageView: UIView, UITextFieldDelegate {
             shortcutButtons.append(button)
         }
 
-        let footer = UILabel()
-        footer.text = "Chỉ kết nối khi bạn chọn lối tắt hoặc bấm Đi."
-        footer.font = .preferredFont(forTextStyle: .footnote)
-        footer.adjustsFontForContentSizeCategory = true
-        footer.textColor = .tertiaryLabel
-        footer.numberOfLines = 0
-        stack.addArrangedSubview(footer)
+        // Ghi chú ở cuối: khi khung thấp, lối tắt được ưu tiên hiển thị trước.
+        let note = UILabel()
+        note.text = "Hồ sơ riêng của khung \(sessionID.label). Chỉ kết nối khi bạn chọn lối tắt hoặc bấm Đi."
+        note.font = .preferredFont(forTextStyle: .footnote)
+        note.adjustsFontForContentSizeCategory = true
+        note.textColor = .secondaryLabel
+        note.numberOfLines = 0
+        stack.addArrangedSubview(note)
+        stack.setCustomSpacing(Design.Spacing.m, after: shortcutButtons.last ?? note)
 
         stack.translatesAutoresizingMaskIntoConstraints = false
         scrollView.addSubview(stack)
 
         let content = scrollView.contentLayoutGuide
         let frame = scrollView.frameLayoutGuide
-        let preferredWidth = stack.widthAnchor.constraint(equalTo: frame.widthAnchor, constant: -32)
+        let preferredWidth = stack.widthAnchor.constraint(equalTo: frame.widthAnchor, constant: -2 * Design.Spacing.l)
         preferredWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: topAnchor),
             scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16),
+            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: Design.Spacing.m),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -Design.Spacing.l),
             stack.centerXAnchor.constraint(equalTo: frame.centerXAnchor),
             stack.widthAnchor.constraint(lessThanOrEqualToConstant: 560),
-            stack.widthAnchor.constraint(lessThanOrEqualTo: frame.widthAnchor, constant: -32),
+            stack.widthAnchor.constraint(lessThanOrEqualTo: frame.widthAnchor, constant: -2 * Design.Spacing.l),
             preferredWidth,
-            field.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
         ])
     }
 
@@ -127,7 +98,6 @@ final class StartPageView: UIView, UITextFieldDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) không được hỗ trợ") }
 
     func setEnabled(_ enabled: Bool) {
-        field.isEnabled = enabled
         shortcutButtons.forEach { $0.isEnabled = enabled }
     }
 
@@ -135,33 +105,19 @@ final class StartPageView: UIView, UITextFieldDelegate {
         var configuration = UIButton.Configuration.gray()
         configuration.image = UIImage(systemName: shortcut.symbol)
         configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .body)
-        configuration.imagePadding = 12
+        configuration.imagePadding = Design.Spacing.m
         configuration.title = shortcut.title
         configuration.subtitle = shortcut.detail
         configuration.titleAlignment = .leading
-        configuration.cornerStyle = .large
-        configuration.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
+        configuration.cornerStyle = .medium
+        configuration.contentInsets = NSDirectionalEdgeInsets(
+            top: Design.Spacing.s, leading: Design.Spacing.m, bottom: Design.Spacing.s, trailing: Design.Spacing.m
+        )
         let button = UIButton(configuration: configuration)
         button.contentHorizontalAlignment = .leading
         button.accessibilityIdentifier = "shortcut.\(shortcut.key).\(sessionID.rawValue)"
-        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        button.accessibilityHint = "Mở trong khung \(sessionID.label)"
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: Design.Metrics.touchTarget).isActive = true
         return button
-    }
-
-    @objc private func fieldChanged() {
-        let text = field.text ?? ""
-        onDraftChange?(text.isEmpty ? nil : text)
-    }
-
-    func textFieldDidBeginEditing(_ textField: UITextField) {
-        if let draft = onBeginEditing?() { textField.text = draft }
-    }
-
-    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-        if onSubmit?(textField.text ?? "") == true {
-            textField.text = nil
-            textField.resignFirstResponder()
-        }
-        return false
     }
 }
