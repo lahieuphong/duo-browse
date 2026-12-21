@@ -86,4 +86,11 @@ enum LibrarySearch {
         if let host = url.host(), host.range(of: needle, options: options) != nil { return true }
         return false
     }
+
+    /// Chữ thường, bỏ dấu tiếng Việt (kể cả đ → d) để tìm “trien khai” ra “Triển khai”.
+    static func folded(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "vi"))
+            .replacingOccurrences(of: "đ", with: "d")
+            .replacingOccurrences(of: "Đ", with: "d")
+    }
 }

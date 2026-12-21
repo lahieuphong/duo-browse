@@ -136,7 +136,7 @@ struct PageIssue: Equatable, Sendable {
     static func dataCleared(pane: SessionID) -> PageIssue {
         PageIssue(symbolName: "checkmark.circle", title: "Đã xóa dữ liệu khung \(pane.label)",
                   message: "Đã đóng mọi tab, xóa cookie, dữ liệu đăng nhập, bộ nhớ đệm và lịch sử của khung "
-                      + "\(pane.label). Dấu trang được giữ.",
+                      + "\(pane.label). Dấu trang và cặp website được giữ.",
                   action: nil)
     }
 

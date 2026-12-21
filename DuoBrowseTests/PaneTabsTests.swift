@@ -412,4 +412,152 @@ final class PaneTabsTests: XCTestCase {
             sessions.allSatisfy { $0.object == nil } && webViews.allSatisfy { $0.object == nil }
         }
     }
+
+    // MARK: Cặp website (04)
+
+    private let mapping = PairAddressMapping(mapsTestPages: true)
+
+    private func pairAddress(_ page: URL) throws -> URL {
+        try XCTUnwrap(TestPages.pairAddress(forPage: page))
+    }
+
+    func testConfirmedAddressFollowsSuccessfulLoadsSameDocumentChangesAndClearsOnFailure() async throws {
+        let (tabs, _) = await makeTabs()
+        let session = tabs.current
+        XCTAssertNil(session.confirmedURL)
+        XCTAssertTrue(session.isCleanStart)
+
+        await load(TestPages.first, in: session)
+        XCTAssertEqual(session.confirmedURL, TestPages.first)
+        XCTAssertFalse(session.isCleanStart)
+        XCTAssertEqual(tabs.pairSnapshot(mapping: mapping).current.confirmedURL, try pairAddress(TestPages.first))
+
+        // Đổi fragment trong cùng tài liệu: đi theo địa chỉ mới, không giữ địa chỉ cũ.
+        let webView = try XCTUnwrap(session.webView)
+        _ = try await webView.evaluateJavaScript("location.hash = 'muc-3'; 1")
+        await waitUntil("đổi fragment") { session.confirmedURL?.fragment() == "muc-3" }
+        XCTAssertEqual(session.confirmedURL?.path(), "/page1")
+        _ = try await webView.evaluateJavaScript("history.pushState(null, '', '/page1-moi'); 1")
+        await waitUntil("pushState") { session.confirmedURL?.path() == "/page1-moi" }
+
+        // Tải lỗi: không còn trang xác nhận, không lấy lại địa chỉ cũ.
+        session.open(TestPages.failing)
+        await waitUntil("tải lỗi") { session.state.issue != nil && !session.state.isLoading }
+        XCTAssertNil(session.confirmedURL)
+        XCTAssertEqual(tabs.pairSnapshot(mapping: mapping).current.phase, .unconfirmed)
+    }
+
+    func testOpeningAPairStepReusesACleanTabKeepsADraftedTabAndNeverReloadsTheSamePage() async throws {
+        let (tabs, _) = await makeTabs()
+        let pairID = UUID()
+        let target = try pairAddress(TestPages.first)
+        let clean = tabs.current
+        attach(clean)
+
+        var step = PairOpenPlanner.step(toward: target, pairID: pairID, in: tabs.pairSnapshot(mapping: mapping))
+        XCTAssertEqual(step, .load(clean.tabID, target))
+        tabs.performPairStep(step, pairID: pairID, mapping: mapping)
+        await waitUntil("tải trang của cặp") { clean.confirmedURL == TestPages.first }
+        XCTAssertEqual(tabs.count(in: .normal), 1, "Tab trống sạch được dùng lại")
+        let code = try await documentCode(clean)
+
+        // Mở lại đúng cặp khi trang đã hiển thị: giữ nguyên, không tải lại.
+        step = PairOpenPlanner.step(toward: target, pairID: pairID, in: tabs.pairSnapshot(mapping: mapping))
+        XCTAssertEqual(step, .keep(clean.tabID))
+        tabs.performPairStep(step, pairID: pairID, mapping: mapping)
+        let codeAfter = try await documentCode(clean)
+        XCTAssertEqual(codeAfter, code)
+
+        // Tab đang gõ dở ở trang khác: mở tab thường mới, giữ nguyên tab cũ và bản nháp.
+        await load(TestPages.second, in: clean)
+        clean.addressDraft = "dang go do"
+        step = PairOpenPlanner.step(toward: target, pairID: pairID, in: tabs.pairSnapshot(mapping: mapping))
+        XCTAssertEqual(step, .newTab(target))
+        tabs.performPairStep(step, pairID: pairID, mapping: mapping)
+        XCTAssertEqual(tabs.count(in: .normal), 2)
+        XCTAssertEqual(clean.addressDraft, "dang go do")
+        XCTAssertEqual(clean.state.url, TestPages.second)
+        let opened = tabs.current
+        XCTAssertFalse(opened === clean)
+        attach(opened)
+        await waitUntil("tab mới tải xong") { opened.confirmedURL == TestPages.first }
+
+        // Chọn lại tab cũ của cặp khi đang xem tab khác: chỉ chọn, không tải lại, không thêm tab.
+        tabs.select(clean.tabID)
+        let openedCode = try await documentCode(opened)
+        step = PairOpenPlanner.step(toward: target, pairID: pairID, in: tabs.pairSnapshot(mapping: mapping))
+        XCTAssertEqual(step, .select(opened.tabID))
+        tabs.performPairStep(step, pairID: pairID, mapping: mapping)
+        XCTAssertTrue(tabs.current === opened)
+        XCTAssertEqual(tabs.count(in: .normal), 2)
+        let openedCodeAfter = try await documentCode(opened)
+        XCTAssertEqual(openedCodeAfter, openedCode)
+    }
+
+    func testAFailedPairPageIsRetriedOnlyInItsOwnTabAndUserNavigationEndsTheLanding() async throws {
+        let (tabs, _) = await makeTabs()
+        let pairID = UUID()
+        let failing = try pairAddress(TestPages.failing)
+        let session = tabs.current
+        attach(session)
+        tabs.performPairStep(.load(session.tabID, failing), pairID: pairID, mapping: mapping)
+        await waitUntil("trang của cặp lỗi") { session.pairLanding?.status == .failed }
+        XCTAssertNotNil(session.state.issue, "Lỗi hiện ngay trong tab đó")
+        XCTAssertEqual(PairOpenPlanner.step(toward: failing, pairID: pairID, in: tabs.pairSnapshot(mapping: mapping)),
+                       .load(session.tabID, failing))
+
+        // Đang gõ dở địa chỉ trong tab lỗi: giữ chữ đang gõ, mở tab mới.
+        session.addressDraft = "dia chi dang go"
+        XCTAssertEqual(PairOpenPlanner.step(toward: failing, pairID: pairID, in: tabs.pairSnapshot(mapping: mapping)),
+                       .newTab(failing))
+        session.addressDraft = nil
+
+        // Người dùng tự đi trang khác: tab không còn thuộc cặp.
+        await load(TestPages.second, in: session)
+        XCTAssertNil(session.pairLanding)
+        XCTAssertEqual(PairOpenPlanner.step(toward: failing, pairID: pairID, in: tabs.pairSnapshot(mapping: mapping)),
+                       .newTab(failing))
+    }
+
+    func testAProcessCrashMarksThePairFailedOnlyWhileTheTabStillShowsItsPage() async throws {
+        let (tabs, _) = await makeTabs()
+        let pairID = UUID()
+        let target = try pairAddress(TestPages.first)
+        func landed(_ session: BrowserSession) -> Bool {
+            if case .landed = session.pairLanding?.status { true } else { false }
+        }
+
+        // Tiến trình dừng khi vẫn ở trang của cặp: lượt mở lỗi, chỉ tải lại chính tab đó.
+        let onPage = tabs.current
+        attach(onPage)
+        tabs.performPairStep(.load(onPage.tabID, target), pairID: pairID, mapping: mapping)
+        await waitUntil("tải trang của cặp") { landed(onPage) }
+        onPage.webViewWebContentProcessDidTerminate(try XCTUnwrap(onPage.webView))
+        XCTAssertEqual(onPage.pairLanding?.status, .failed)
+        XCTAssertEqual(PairOpenPlanner.step(toward: target, pairID: pairID, in: tabs.pairSnapshot(mapping: mapping)),
+                       .load(onPage.tabID, target))
+
+        // Đã rời trang của cặp trong cùng tài liệu rồi tiến trình mới dừng: tab không còn thuộc cặp.
+        let left = tabs.newTab(in: .normal)
+        attach(left)
+        tabs.performPairStep(.load(left.tabID, target), pairID: pairID, mapping: mapping)
+        await waitUntil("tải trang của cặp ở tab mới") { landed(left) }
+        _ = try await XCTUnwrap(left.webView).evaluateJavaScript("location.hash = 'muc-2'; 1")
+        await waitUntil("đổi fragment") { left.confirmedURL?.fragment() == "muc-2" }
+        left.webViewWebContentProcessDidTerminate(try XCTUnwrap(left.webView))
+        XCTAssertNil(left.pairLanding)
+        XCTAssertEqual(PairOpenPlanner.step(toward: target, pairID: pairID, in: tabs.pairSnapshot(mapping: mapping)),
+                       .newTab(target))
+    }
+
+    func testABlockedPairAddressIsReportedInTheTabWithoutLoading() async throws {
+        let (tabs, _) = await makeTabs()
+        let session = tabs.current
+        // Địa chỉ không qua được AddressClassifier: báo ngay trong tab, không tải.
+        let blocked = try XCTUnwrap(URL(string: "javascript:alert(1)"))
+        session.open(blocked, forPair: UUID(), requested: blocked)
+        XCTAssertNotNil(session.state.issue)
+        XCTAssertNil(session.pairLanding)
+        XCTAssertFalse(session.state.isLoading)
+    }
 }

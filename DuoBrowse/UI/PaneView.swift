@@ -25,7 +25,7 @@ final class PaneView: UIView {
     let header: PaneHeaderView
 
     private let contentView = UIView()
-    private let startPage: StartPageView
+    let startPage: StartPageView
     private let banner: IssueBannerView
     private weak var hostedWebView: WKWebView?
     private var presentation: PanePresentation = .full

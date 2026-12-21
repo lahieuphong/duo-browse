@@ -349,7 +349,7 @@ final class QA03UITests: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
         XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'tab thường và riêng tư'"))
             .firstMatch.exists)
-        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Dấu trang và khung B'"))
+        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'cặp website đã lưu và khung B'"))
             .firstMatch.exists)
         attachScreenshot("QA03-07-xac-nhan")
         alert.buttons["Xóa dữ liệu khung A"].tap()

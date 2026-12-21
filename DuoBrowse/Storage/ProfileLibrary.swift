@@ -24,21 +24,7 @@ final class ProfileLibrary: HistoryRecording {
         var fileName: String { "\(rawValue).json" }
     }
 
-    enum Health: Equatable, Sendable {
-        case loading
-        case ready
-        /// Không đọc được tệp: không ghi gì cho phần này cho tới khi người dùng xử lý.
-        case unreadable(LibraryFileError)
-        /// Đọc được nhưng lần ghi gần nhất thất bại: dữ liệu vẫn còn trong bộ nhớ.
-        case writeFailed(LibraryFileError)
-
-        var allowsWriting: Bool {
-            switch self {
-            case .ready, .writeFailed: true
-            case .loading, .unreadable: false
-            }
-        }
-    }
+    typealias Health = LibraryHealth
 
     private struct HistoryFile: Codable, Sendable {
         var isRecording: Bool

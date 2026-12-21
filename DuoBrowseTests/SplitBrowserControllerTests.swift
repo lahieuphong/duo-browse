@@ -100,11 +100,12 @@ final class SplitBrowserControllerTests: XCTestCase {
         try perform("Đổi chỗ hai khung", on: divider)
 
         for id in SessionID.allCases {
-            // 03 thêm nhóm thư viện (dấu trang, lịch sử) cho tab thường: năm nhóm, lệnh xóa vẫn ở cuối.
+            // 03 thêm nhóm thư viện (dấu trang, lịch sử) cho tab thường, 04 thêm cặp website vào cùng nhóm:
+            // vẫn năm nhóm, lệnh xóa vẫn ở cuối.
             let titles = try menuTitles(id, in: controller)
             XCTAssertEqual(titles.count, 5, "Điều hướng, thư viện, bố cục, chia sẻ, xóa dữ liệu")
             XCTAssertEqual(titles[0], ["Tiến"])
-            XCTAssertEqual(titles[1], ["Thêm dấu trang", "Dấu trang", "Lịch sử"])
+            XCTAssertEqual(titles[1], ["Thêm dấu trang", "Dấu trang", "Lịch sử", "Cặp website", "Lưu cặp hiện tại"])
             XCTAssertEqual(titles[2], ["Phóng to", "Đổi chỗ", "Chia đều"])
             XCTAssertEqual(titles[3], ["Chia sẻ", "Mở liên kết bên ngoài"])
             XCTAssertEqual(titles[4], ["Xóa dữ liệu khung \(id.label)"], "Lệnh xóa ở cuối, đúng hồ sơ sau đổi chỗ")
@@ -117,7 +118,10 @@ final class SplitBrowserControllerTests: XCTestCase {
         XCTAssertEqual(privateTitles.count, 4)
         XCTAssertFalse(privateTitles.joined().contains { $0.contains("dấu trang") || $0 == "Lịch sử" })
         XCTAssertEqual(privateTitles.last, ["Xóa dữ liệu khung A"])
-        XCTAssertEqual(try menuTitles(.b, in: controller).count, 5, "Khung B vẫn là tab thường")
+        let titlesB = try menuTitles(.b, in: controller)
+        XCTAssertEqual(titlesB.count, 5, "Khung B vẫn là tab thường")
+        // Một khung đang riêng tư: lệnh cặp ẩn ở cả hai khung.
+        XCTAssertEqual(titlesB[1], ["Thêm dấu trang", "Dấu trang", "Lịch sử"])
     }
 
     func testOnlyUserInteractionChangesTheActivePane() throws {
@@ -270,6 +274,221 @@ final class SplitBrowserControllerTests: XCTestCase {
         XCTAssertTrue(tabsB.current === sessionB)
         XCTAssertEqual(sessionB.addressDraft, "nhap-B")
         XCTAssertNil(sessionB.state.issue)
+    }
+
+    // MARK: Cặp website (04)
+
+    private func waitUntil(
+        timeout: TimeInterval = 10, _ message: String, file: StaticString = #filePath, line: UInt = #line,
+        _ condition: () -> Bool
+    ) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            guard Date() < deadline else {
+                XCTFail("Hết thời gian chờ: \(message)", file: file, line: line)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// Lưu một cặp với địa chỉ HTTPS giả, ứng với trang thử cục bộ khi mở.
+    private func savePair(
+        in controller: SplitBrowserViewController, name: String = "Cặp thử", a: URL = TestPages.first,
+        b: URL = TestPages.second, first: SessionID = .b, fraction: Double = 0.65
+    ) async throws -> WebsitePair {
+        let library = controller.pairLibrary
+        await library.load()
+        let draft = PairDraft(
+            name: name, urlA: try XCTUnwrap(TestPages.pairAddress(forPage: a)),
+            urlB: try XCTUnwrap(TestPages.pairAddress(forPage: b)), first: first, firstFraction: fraction
+        )
+        return try await library.save(draft, editing: nil).get()
+    }
+
+    private func documentCode(_ session: BrowserSession) async throws -> String? {
+        try await XCTUnwrap(session.webView).evaluateJavaScript("document.getElementById('code').textContent") as? String
+    }
+
+    func testOpeningAPairLoadsBothSidesAppliesItsLayoutOnceAndOpeningAgainOnlyRestoresTheLayout() async throws {
+        let (controller, defaults) = try makeController(servesTestPages: true)
+        let pair = try await savePair(in: controller)
+        let tabsA = try XCTUnwrap(controller.paneTabs(for: .a))
+        let tabsB = try XCTUnwrap(controller.paneTabs(for: .b))
+        let divider = try XCTUnwrap(controller.view.descendants(of: DividerView.self).first)
+
+        controller.openPair(pair.id)
+        XCTAssertEqual(controller.currentLayout, LayoutSettings(first: .b, firstFraction: 0.65))
+        XCTAssertEqual(SettingsStore(defaults: defaults).loadLayout(), LayoutSettings(first: .b, firstFraction: 0.65))
+        XCTAssertEqual(divider.accessibilityValue, "Khung trên B 65%, khung dưới A 35%")
+        await waitUntil("hai bên tải xong") {
+            tabsA.current.confirmedURL == TestPages.first && tabsB.current.confirmedURL == TestPages.second
+        }
+        XCTAssertEqual(tabsA.count(in: .normal), 1, "Tab trống sạch được dùng lại")
+        XCTAssertEqual(tabsB.count(in: .normal), 1)
+        let codeA = try await documentCode(tabsA.current)
+        let codeB = try await documentCode(tabsB.current)
+
+        // Người dùng đổi bố cục, rồi mở lại đúng cặp: chỉ khôi phục bố cục, không tải lại, không thêm tab.
+        try perform("Đổi chỗ hai khung", on: divider)
+        try perform("Chia đều", on: divider)
+        XCTAssertEqual(controller.currentLayout, LayoutSettings(first: .a, firstFraction: 0.5))
+        controller.openPair(pair.id)
+        XCTAssertEqual(controller.currentLayout, LayoutSettings(first: .b, firstFraction: 0.65))
+        XCTAssertEqual(tabsA.count(in: .normal), 1)
+        XCTAssertEqual(tabsB.count(in: .normal), 1)
+        XCTAssertFalse(tabsA.current.state.isLoading)
+        let codeAAfter = try await documentCode(tabsA.current)
+        let codeBAfter = try await documentCode(tabsB.current)
+        XCTAssertEqual(codeAAfter, codeA)
+        XCTAssertEqual(codeBAfter, codeB)
+        XCTAssertEqual(controller.pairLibrary.pair(id: pair.id)?.modifiedAt, pair.modifiedAt, "Mở cặp không đổi thứ tự")
+    }
+
+    func testOpeningExitsMaximizeAndKeepsATabWithADraftOpen() async throws {
+        let (controller, _) = try makeController(servesTestPages: true)
+        let pair = try await savePair(in: controller, first: .a, fraction: 0.3)
+        let tabsA = try XCTUnwrap(controller.paneTabs(for: .a))
+        let drafted = tabsA.current
+        drafted.addressDraft = "dang go do"
+        controller.toggleMaximizeForTesting(.a)
+        XCTAssertEqual(controller.currentArrangement.maximized, .a)
+
+        controller.openPair(pair.id)
+        XCTAssertEqual(controller.currentLayout, LayoutSettings(first: .a, firstFraction: 0.3))
+        XCTAssertNil(controller.currentArrangement.maximized, "Đã thoát phóng to")
+        XCTAssertEqual(tabsA.count(in: .normal), 2, "Mở tab mới, không ghi đè tab đang gõ dở")
+        XCTAssertTrue(tabsA.session(for: drafted.tabID) === drafted)
+        XCTAssertEqual(drafted.addressDraft, "dang go do")
+        XCTAssertFalse(tabsA.current === drafted)
+    }
+
+    func testAPrivateTabInEitherPaneHidesPairsAndBlocksOpeningWithoutChangingAnything() async throws {
+        let (controller, defaults) = try makeController(servesTestPages: true)
+        let pair = try await savePair(in: controller)
+        _ = await controller.pairLibrary.setPinned(true, id: pair.id)
+        let tabsA = try XCTUnwrap(controller.paneTabs(for: .a))
+        let tabsB = try XCTUnwrap(controller.paneTabs(for: .b))
+        func visiblePinned(_ pane: String) -> [UIButton] {
+            controller.view.descendants(of: UIButton.self)
+                .filter { $0.accessibilityIdentifier == "start.pair.\(pane).1" && !$0.isHidden }
+        }
+        controller.view.layoutIfNeeded()
+        XCTAssertEqual(visiblePinned("A").count, 1, "Cặp ghim hiện ở khung đầu đang thấy trang bắt đầu")
+        XCTAssertTrue(visiblePinned("B").isEmpty, "Chỉ hiện một lần")
+
+        let privateTab = tabsA.newTab(in: .private)
+        XCTAssertNotNil(controller.pairContextProblem())
+        XCTAssertTrue(visiblePinned("A").isEmpty && visiblePinned("B").isEmpty, "Ẩn cặp ghim khi có tab riêng tư")
+        let layoutBefore = SettingsStore(defaults: defaults).loadLayout()
+        let sessionB = tabsB.current
+        controller.openPair(pair.id)
+        XCTAssertTrue(tabsA.current === privateTab, "Không tự rời tab riêng tư")
+        XCTAssertTrue(tabsB.current === sessionB)
+        XCTAssertFalse(sessionB.state.isLoading, "Không khung nào bị thay đổi")
+        XCTAssertEqual(SettingsStore(defaults: defaults).loadLayout(), layoutBefore)
+        XCTAssertTrue(controller.bookmarks(for: .a).isEmpty)
+
+        // Tab riêng tư bị che vì khung kia phóng to vẫn chặn.
+        controller.toggleMaximizeForTesting(.b)
+        XCTAssertNotNil(controller.pairContextProblem())
+        controller.openPair(pair.id)
+        XCTAssertEqual(controller.currentArrangement.maximized, .b)
+
+        // Tab riêng tư nằm nền không chặn.
+        tabsA.select(try XCTUnwrap(tabsA.sessions(in: .normal).first).tabID)
+        XCTAssertNil(controller.pairContextProblem())
+        controller.openPair(pair.id)
+        XCTAssertEqual(controller.currentLayout, pair.layout)
+        XCTAssertEqual(tabsA.count(in: .private), 1, "Tab riêng tư vẫn còn")
+    }
+
+    func testCapturingCurrentPagesUsesTheConfirmedAddressesAndTheCommittedLayout() async throws {
+        let (controller, _) = try makeController(servesTestPages: true)
+        let tabsA = try XCTUnwrap(controller.paneTabs(for: .a))
+        let tabsB = try XCTUnwrap(controller.paneTabs(for: .b))
+        XCTAssertEqual(controller.pairCaptureStatus().problemMessages.count, 2, "Hai khung đều ở trang bắt đầu")
+
+        tabsA.current.open(TestPages.first)
+        tabsB.current.open(TestPages.second)
+        await waitUntil("hai trang tải xong") {
+            tabsA.current.confirmedURL != nil && tabsB.current.confirmedURL != nil
+        }
+        let divider = try XCTUnwrap(controller.view.descendants(of: DividerView.self).first)
+        divider.accessibilityIncrement()
+        let capture = controller.capturePair()
+        XCTAssertEqual(capture.urls, .ready([
+            .a: try XCTUnwrap(TestPages.pairAddress(forPage: TestPages.first)),
+            .b: try XCTUnwrap(TestPages.pairAddress(forPage: TestPages.second)),
+        ]))
+        XCTAssertEqual(capture.layout, LayoutSettings(first: .a, firstFraction: 0.55))
+
+        // Bản nháp trong ô địa chỉ không phải trang đã tải.
+        tabsB.current.addressDraft = "https://khac.duobrowse.test/"
+        XCTAssertEqual(controller.capturePair().urls, capture.urls)
+    }
+
+    func testTheSameAddressInBothProfilesNeverSharesCookies() async throws {
+        let (controller, _) = try makeController(servesTestPages: true)
+        let pair = try await savePair(in: controller, b: TestPages.first, first: .a, fraction: 0.5)
+        let tabsA = try XCTUnwrap(controller.paneTabs(for: .a))
+        let tabsB = try XCTUnwrap(controller.paneTabs(for: .b))
+        let storeA = try XCTUnwrap(tabsA.current.webView?.configuration.websiteDataStore)
+        let storeB = try XCTUnwrap(tabsB.current.webView?.configuration.websiteDataStore)
+        XCTAssertFalse(storeA === storeB)
+        func cookie(_ value: String) throws -> HTTPCookie {
+            try XCTUnwrap(HTTPCookie(properties: [
+                .name: "duobrowse_cap", .value: value, .domain: "cap.duobrowse.test", .path: "/", .secure: "TRUE",
+                .expires: Date().addingTimeInterval(3600),
+            ]))
+        }
+        func values(_ store: WKWebsiteDataStore) async -> [String] {
+            await store.httpCookieStore.allCookies().filter { $0.name == "duobrowse_cap" }.map(\.value)
+        }
+        await storeA.httpCookieStore.setCookie(try cookie("gia-A"))
+        await storeB.httpCookieStore.setCookie(try cookie("gia-B"))
+
+        controller.openPair(pair.id)
+        await waitUntil("hai bên tải xong cùng địa chỉ") {
+            tabsA.current.confirmedURL == TestPages.first && tabsB.current.confirmedURL == TestPages.first
+        }
+        let cookiesA = await values(storeA)
+        let cookiesB = await values(storeB)
+        XCTAssertEqual(cookiesA, ["gia-A"])
+        XCTAssertEqual(cookiesB, ["gia-B"])
+        XCTAssertEqual(tabsA.current.webView?.configuration.websiteDataStore.identifier, tabsA.profileID)
+        XCTAssertEqual(tabsB.current.webView?.configuration.websiteDataStore.identifier, tabsB.profileID)
+    }
+
+    func testASmallStartPageShowsOnlyTheLinkToPairs() {
+        let page = StartPageView(sessionID: .a, shortcuts: [])
+        let pinned = StartPageView.PinnedPair(id: UUID(), name: "Cặp giả", hosts: "A · a.duobrowse.test",
+                                              placement: "A ở trên 50%, B ở dưới 50%")
+        page.setPairs(available: true, pinned: [pinned], showsPinned: true)
+        func visible(_ identifier: String) -> Bool {
+            page.descendants(of: UIButton.self).contains { $0.accessibilityIdentifier == identifier && !$0.isHidden }
+        }
+        // iPhone SE ở 50/50: trang bắt đầu khoảng 267 pt, vẫn hiện cặp ghim.
+        page.frame = CGRect(x: 0, y: 0, width: 375, height: 267)
+        page.layoutIfNeeded()
+        XCTAssertTrue(visible("start.pairs.A"))
+        XCTAssertTrue(visible("start.pair.A.1"))
+        // Khung đã kéo nhỏ (35% trên SE): chỉ còn lối vào danh sách.
+        page.frame = CGRect(x: 0, y: 0, width: 375, height: 176)
+        page.layoutIfNeeded()
+        XCTAssertTrue(visible("start.pairs.A"))
+        XCTAssertFalse(visible("start.pair.A.1"))
+    }
+
+    func testClearingAPaneKeepsSavedPairs() async throws {
+        let (controller, _) = try makeController(servesTestPages: true)
+        let pair = try await savePair(in: controller)
+        await controller.clearData(for: .a)
+        XCTAssertEqual(controller.pairLibrary.pairs.items.map(\.id), [pair.id])
+        let directory = try XCTUnwrap(libraryDirectory)
+        let reopened = PairLibrary(profiles: controller.pairLibrary.profiles, rootDirectory: directory)
+        await reopened.load()
+        XCTAssertEqual(reopened.pairs.items.map(\.id), [pair.id])
     }
 
     func testControllerAndSessionsAreReleasedWithTheScreen() throws {

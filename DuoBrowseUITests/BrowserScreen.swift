@@ -299,6 +299,117 @@ struct BrowserScreen {
         waitUntil("màn hình chưa đóng") { !done.exists }
     }
 
+    // MARK: Cặp website
+
+    /// Địa chỉ HTTPS giả của trang thử nghiệm (chỉ ánh xạ sang trang cục bộ trong UI test bản Debug).
+    static func pairAddress(page: Int) -> String { "https://duobrowse.test/thu/page\(page)" }
+
+    var pairList: XCUIElement { app.tables["pairs"] }
+    var pairEditor: XCUIElement { app.tables["pairEditor"] }
+    func pairRow(_ index: Int) -> XCUIElement { app.cells["pair.row.\(index)"] }
+    var pairRows: XCUIElementQuery {
+        app.cells.matching(NSPredicate(format: "identifier BEGINSWITH %@", "pair.row."))
+    }
+
+    func openPairs(from pane: String, file: StaticString = #filePath, line: UInt = #line) {
+        menu(pane, choose: "Cặp website", file: file, line: line)
+        XCTAssertTrue(pairList.waitForExistence(timeout: 5), "Danh sách cặp chưa mở", file: file, line: line)
+    }
+
+    func closePairs() {
+        dismissSheet(doneButton: "pairs.done")
+    }
+
+    /// Điền trình sửa cặp đang mở. `nil` thì giữ nguyên ô đó.
+    func fillPairEditor(name: String? = nil, urlA: String? = nil, urlB: String? = nil) {
+        for (identifier, text) in [("pair.name", name), ("pair.url.A", urlA), ("pair.url.B", urlB)] {
+            guard let text else { continue }
+            let field = app.textFields[identifier]
+            field.tap()
+            field.clearAndType(text)
+        }
+    }
+
+    /// Đóng bàn phím (phím Xong của ô địa chỉ B) và cuộn tới phần thứ tự và tỉ lệ để thấy hình xem trước.
+    func revealPairLayout(file: StaticString = #filePath, line: UInt = #line) {
+        let urlB = app.textFields["pair.url.B"]
+        urlB.tap()
+        urlB.typeText("\n")
+        waitUntil("bàn phím của trình sửa chưa đóng", file: file, line: line) { !keyboard.exists }
+        let preview = app.descendants(matching: .any)["pair.preview"]
+        // Màn hình thấp (iPhone SE) có thể cần vuốt hơn một lần; dừng ngay khi đã thấy.
+        for _ in 0..<4 where !preview.isHittable { pairEditor.swipeUp(velocity: .slow) }
+        waitUntil("chưa thấy hình xem trước", file: file, line: line) { preview.isHittable }
+    }
+
+    /// Bấm Lưu; mặc định chờ trình sửa đóng.
+    func savePairEditor(expectClosed: Bool = true, file: StaticString = #filePath, line: UInt = #line) {
+        button("pair.save").tap()
+        if expectClosed {
+            waitUntil("trình sửa cặp chưa đóng", file: file, line: line) { !pairEditor.exists }
+        }
+    }
+
+    /// Tạo cặp bằng tay qua danh sách (mở từ menu của `pane`), rồi đóng danh sách.
+    func createPair(
+        from pane: String = "A", name: String, urlA: String, urlB: String,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        openPairs(from: pane, file: file, line: line)
+        app.cells["pairs.create"].tap()
+        XCTAssertTrue(pairEditor.waitForExistence(timeout: 5), file: file, line: line)
+        fillPairEditor(name: name, urlA: urlA, urlB: urlB)
+        savePairEditor(file: file, line: line)
+        closePairs()
+    }
+
+    /// Chọn một thao tác trong nút “…” của hàng cặp.
+    func pairAction(_ index: Int, _ title: String, file: StaticString = #filePath, line: UInt = #line) {
+        button("pair.more.\(index)").tap()
+        let item = app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "Thiếu thao tác “\(title)”", file: file, line: line)
+        item.tap()
+    }
+
+    /// Mở cặp ở hàng `index` từ danh sách (mở từ menu của `pane`) và chờ danh sách đóng.
+    func openPair(_ index: Int, from pane: String = "A", file: StaticString = #filePath, line: UInt = #line) {
+        openPairs(from: pane, file: file, line: line)
+        let row = pairRow(index)
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "Thiếu cặp \(index)", file: file, line: line)
+        row.tap()
+        waitUntil("danh sách cặp chưa đóng", file: file, line: line) { !pairList.exists }
+    }
+
+    /// Mở menu “Thêm” của một khung và chờ mục đầu tiên (Tiến), mục luôn có và nằm đầu menu kể cả khi chữ lớn
+    /// làm menu phải cuộn.
+    func openMenu(_ pane: String, file: StaticString = #filePath, line: UInt = #line) {
+        button("more.\(pane)").tap()
+        XCTAssertTrue(menuFirstItem.waitForExistence(timeout: 5), "Menu chưa mở", file: file, line: line)
+    }
+
+    /// Đóng menu của một khung bằng một lần chạm sát mép trái màn hình: vùng đệm không có nút hay liên kết, luôn
+    /// nằm ngoài menu (menu bám mép phải, kể cả khi chữ lớn). Chạm vào vị trí nút ⋯ thì có thể mở lại menu.
+    /// Các mục menu rời cây trợ năng trước khi menu thu lại xong, nên chờ thêm đến khi nút ⋯ chạm được.
+    func closeMenu(_ pane: String, file: StaticString = #filePath, line: UInt = #line) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.3)).tap()
+        let anchor = button("more.\(pane)")
+        waitUntil("menu chưa đóng", file: file, line: line) { !menuFirstItem.exists && anchor.isHittable }
+    }
+
+    private var menuFirstItem: XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Tiến")).firstMatch
+    }
+
+    /// Những tiêu đề trong `titles` đang có trong menu “Thêm” của một khung (mở menu, đọc, rồi đóng menu).
+    func menuItems(_ pane: String, among titles: [String]) -> Set<String> {
+        openMenu(pane)
+        let present = Set(titles.filter { title in
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch.exists
+        })
+        closeMenu(pane)
+        return present
+    }
+
     // MARK: Thanh chia và tỉ lệ
 
     var isVertical: Bool { app.windows.firstMatch.frame.height > app.windows.firstMatch.frame.width }

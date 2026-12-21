@@ -20,6 +20,30 @@ enum TestPages {
     static let redirecting = URL(string: "duobrowse-test://local/redirect")!
     static let slowDelay: TimeInterval = 3
     static let redirectDelay: TimeInterval = 8
+    /// Địa chỉ HTTPS giả dùng cho cặp website trong UI test (tên miền dành riêng `.test`, không có máy chủ).
+    static let pairAddressPrefix = "https://duobrowse.test/thu"
+
+    private static let pagePrefix = "\(scheme)://local"
+
+    /// Trang thử cục bộ đang hiển thị → địa chỉ HTTPS giả tương ứng để lưu cặp (giữ đường dẫn, query, fragment).
+    static func pairAddress(forPage url: URL) -> URL? {
+        let text = url.absoluteString
+        guard text.hasPrefix(pagePrefix + "/"), isKnownPage(url) else { return nil }
+        return URL(string: pairAddressPrefix + text.dropFirst(pagePrefix.count))
+    }
+
+    /// Địa chỉ HTTPS giả đã lưu trong cặp → trang thử cục bộ để hiển thị.
+    static func page(forPairAddress url: URL) -> URL? {
+        let text = url.absoluteString
+        guard text.hasPrefix(pairAddressPrefix + "/"),
+              let page = URL(string: pagePrefix + text.dropFirst(pairAddressPrefix.count)), isKnownPage(page)
+        else { return nil }
+        return page
+    }
+
+    private static func isKnownPage(_ url: URL) -> Bool {
+        html(for: url) != nil || url.path() == failing.path()
+    }
 
     static func html(for url: URL) -> String? {
         switch url.path() {

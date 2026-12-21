@@ -9,14 +9,34 @@ enum LibraryFileError: Error, Equatable, Sendable {
     case readFailed(String)
     case outOfSpace
     case writeFailed(String)
+    /// Tệp cặp website ghi cho bộ hồ sơ A/B khác: không nối dữ liệu sang hồ sơ hiện tại.
+    case profileMismatch
 
     var userMessage: String {
         switch self {
+        case .profileMismatch: "Tệp đã lưu thuộc bộ hồ sơ A/B khác nên không được dùng."
         case .corrupted: "Tệp đã lưu bị hỏng nên không đọc được."
         case .unsupportedVersion: "Tệp đã lưu do phiên bản DuoBrowse mới hơn tạo ra."
         case .readFailed: "Không đọc được dữ liệu đã lưu trên máy."
         case .outOfSpace: "Máy đã hết dung lượng nên chưa lưu được."
         case .writeFailed: "Chưa ghi được dữ liệu vào máy."
+        }
+    }
+}
+
+/// Tình trạng đọc/ghi của một phần thư viện (dấu trang, lịch sử, cặp website).
+enum LibraryHealth: Equatable, Sendable {
+    case loading
+    case ready
+    /// Không đọc được tệp: không ghi gì cho phần này cho tới khi người dùng xử lý.
+    case unreadable(LibraryFileError)
+    /// Đọc được nhưng lần ghi gần nhất thất bại: dữ liệu vẫn còn trong bộ nhớ.
+    case writeFailed(LibraryFileError)
+
+    var allowsWriting: Bool {
+        switch self {
+        case .ready, .writeFailed: true
+        case .loading, .unreadable: false
         }
     }
 }

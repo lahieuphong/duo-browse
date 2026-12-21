@@ -1,6 +1,6 @@
 import UIKit
 
-/// Trang bắt đầu gọn của một khung: chỉ có lối tắt, căn ngay dưới thanh địa chỉ.
+/// Trang bắt đầu gọn của một khung: lối tắt và lối vào cặp website, căn ngay dưới thanh địa chỉ.
 ///
 /// Ô nhập duy nhất của khung là thanh địa chỉ ở hàng điều khiển (không lặp hai ô tìm kiếm).
 /// Không kết nối mạng, không lấy gợi ý hay favicon cho tới khi người dùng chọn lối tắt hoặc bấm Đi.
@@ -11,7 +11,22 @@ final class StartPageView: UIView {
         let detail: String
         let symbol: String
         let url: URL
+        /// Trang thử cục bộ (chỉ ở UI test): luôn đứng đầu để test không phải cuộn.
+        var isTestPage = false
     }
+
+    /// Một cặp ghim hiện gọn trên trang bắt đầu (không favicon, không ảnh chụp, không gọi mạng).
+    struct PinnedPair: Equatable, Sendable {
+        let id: UUID
+        let name: String
+        let hosts: String
+        let placement: String
+    }
+
+    /// Trang bắt đầu đủ cao mới hiện các cặp ghim; khung thấp (đã kéo nhỏ) chỉ còn lối vào danh sách.
+    /// Ngưỡng vẫn cho iPhone SE ở tỉ lệ 50/50 (khoảng 267 pt) hiện cặp ghim; khung 35% trên SE hay 25% trên
+    /// máy lớn thì không.
+    static let minimumHeightForPinnedPairs: CGFloat = 240
 
     static func shortcuts(includingTestPages: Bool) -> [Shortcut] {
         var items = [
@@ -29,9 +44,9 @@ final class StartPageView: UIView {
             // Đặt lên đầu để UI test không phải cuộn.
             items.insert(contentsOf: [
                 Shortcut(key: "test1", title: "Trang thử nghiệm 1", detail: "Cục bộ, không cần Internet",
-                         symbol: "testtube.2", url: TestPages.first),
+                         symbol: "testtube.2", url: TestPages.first, isTestPage: true),
                 Shortcut(key: "test2", title: "Trang thử nghiệm 2", detail: "Cục bộ, không cần Internet",
-                         symbol: "testtube.2", url: TestPages.second),
+                         symbol: "testtube.2", url: TestPages.second, isTestPage: true),
             ], at: 0)
         }
         #endif
@@ -39,14 +54,26 @@ final class StartPageView: UIView {
     }
 
     var onOpen: (@MainActor (URL) -> Void)?
+    var onShowPairs: (@MainActor () -> Void)?
+    var onOpenPair: (@MainActor (UUID) -> Void)?
 
     private let scrollView = UIScrollView()
     private var shortcutButtons: [UIButton] = []
+    private let pairsSection = UIStackView()
+    private let pairsLink: UIButton
+    private var pinnedButtons: [UIButton] = []
+    private var pinnedPairs: [PinnedPair] = []
+    private var showsPinnedPairs = false
+    private var isEnabled = true
     private let note = UILabel()
     private let sessionID: SessionID
 
     init(sessionID: SessionID, shortcuts: [Shortcut]) {
         self.sessionID = sessionID
+        pairsLink = Self.makeButton(
+            title: "Cặp website", detail: "Mở hai trang cùng lúc theo bố cục đã lưu", symbol: "rectangle.split.1x2",
+            identifier: "start.pairs.\(sessionID.rawValue)"
+        )
         super.init(frame: .zero)
         backgroundColor = Design.Palette.contentBackground
         accessibilityIdentifier = "start.\(sessionID.rawValue)"
@@ -65,6 +92,13 @@ final class StartPageView: UIView {
             stack.addArrangedSubview(button)
             shortcutButtons.append(button)
         }
+        pairsLink.accessibilityHint = "Mở danh sách cặp website"
+        pairsLink.addAction(UIAction { [weak self] _ in self?.onShowPairs?() }, for: .primaryActionTriggered)
+        pairsSection.axis = .vertical
+        pairsSection.spacing = Design.Spacing.s
+        pairsSection.addArrangedSubview(pairsLink)
+        pairsSection.isHidden = true
+        stack.insertArrangedSubview(pairsSection, at: shortcuts.prefix(while: \.isTestPage).count)
 
         // Ghi chú ở cuối: khi khung thấp, lối tắt được ưu tiên hiển thị trước.
         note.accessibilityIdentifier = "start.note.\(sessionID.rawValue)"
@@ -101,7 +135,46 @@ final class StartPageView: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) không được hỗ trợ") }
 
     func setEnabled(_ enabled: Bool) {
-        shortcutButtons.forEach { $0.isEnabled = enabled }
+        isEnabled = enabled
+        (shortcutButtons + [pairsLink] + pinnedButtons).forEach { $0.isEnabled = enabled }
+    }
+
+    /// Lối vào cặp website. `available == false` (một khung đang ở tab riêng tư) thì ẩn cả tên lẫn địa chỉ.
+    func setPairs(available: Bool, pinned: [PinnedPair], showsPinned: Bool) {
+        // Chỉ gán khi đổi: gán lặp `isHidden` cho view trong stack view có thể làm nó kẹt ở trạng thái ẩn.
+        if pairsSection.isHidden == available { pairsSection.isHidden = !available }
+        let pinned = available ? Array(pinned.prefix(3)) : []
+        if pinned != pinnedPairs {
+            pinnedPairs = pinned
+            pinnedButtons.forEach { $0.removeFromSuperview() }
+            pinnedButtons = pinned.enumerated().map { index, pair in
+                let button = Self.makeButton(
+                    title: pair.name, detail: pair.hosts, symbol: "pin.fill",
+                    identifier: "start.pair.\(sessionID.rawValue).\(index + 1)"
+                )
+                button.accessibilityLabel = "Cặp \(pair.name)"
+                button.accessibilityValue = pair.hosts + ", " + pair.placement
+                button.accessibilityHint = "Mở cả hai trang"
+                button.isEnabled = isEnabled
+                button.addAction(UIAction { [weak self] _ in self?.onOpenPair?(pair.id) }, for: .primaryActionTriggered)
+                pairsSection.addArrangedSubview(button)
+                return button
+            }
+        }
+        showsPinnedPairs = showsPinned
+        updatePinnedVisibility()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updatePinnedVisibility()
+    }
+
+    private func updatePinnedVisibility() {
+        let hidden = !showsPinnedPairs || bounds.height < Self.minimumHeightForPinnedPairs
+        for button in pinnedButtons where button.isHidden != hidden {
+            button.isHidden = hidden
+        }
     }
 
     /// Ghi chú cuối trang theo loại tab. Không hứa hẹn ẩn danh.
@@ -115,12 +188,19 @@ final class StartPageView: UIView {
     }
 
     private static func makeButton(for shortcut: Shortcut, sessionID: SessionID) -> UIButton {
+        let button = makeButton(title: shortcut.title, detail: shortcut.detail, symbol: shortcut.symbol,
+                                identifier: "shortcut.\(shortcut.key).\(sessionID.rawValue)")
+        button.accessibilityHint = "Mở trong khung \(sessionID.label)"
+        return button
+    }
+
+    private static func makeButton(title: String, detail: String, symbol: String, identifier: String) -> UIButton {
         var configuration = UIButton.Configuration.gray()
-        configuration.image = UIImage(systemName: shortcut.symbol)
+        configuration.image = UIImage(systemName: symbol)
         configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .body)
         configuration.imagePadding = Design.Spacing.m
-        configuration.title = shortcut.title
-        configuration.subtitle = shortcut.detail
+        configuration.title = title
+        configuration.subtitle = detail
         configuration.titleAlignment = .leading
         configuration.cornerStyle = .medium
         configuration.contentInsets = NSDirectionalEdgeInsets(
@@ -128,8 +208,7 @@ final class StartPageView: UIView {
         )
         let button = UIButton(configuration: configuration)
         button.contentHorizontalAlignment = .leading
-        button.accessibilityIdentifier = "shortcut.\(shortcut.key).\(sessionID.rawValue)"
-        button.accessibilityHint = "Mở trong khung \(sessionID.label)"
+        button.accessibilityIdentifier = identifier
         button.heightAnchor.constraint(greaterThanOrEqualToConstant: Design.Metrics.touchTarget).isActive = true
         return button
     }

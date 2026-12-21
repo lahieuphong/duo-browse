@@ -29,6 +29,10 @@ final class SplitBrowserViewController: UIViewController {
     private let settings: SettingsStore
     private let tabs: [SessionID: PaneTabs]
     private let libraries: [SessionID: ProfileLibrary]
+    /// Cặp website của đúng bộ hồ sơ A/B (một tệp chung, không ghi vào từng hồ sơ).
+    private let pairs: PairLibrary
+    private let pairMapping: PairAddressMapping
+    private var pairRequests = PairOpenRequests()
     private let classifier: AddressClassifier
     private let shortcuts: [StartPageView.Shortcut]
     private let forcesDarkAppearance: Bool
@@ -72,6 +76,8 @@ final class SplitBrowserViewController: UIViewController {
         self.settings = settings
         self.tabs = tabs
         self.libraries = libraries
+        pairs = PairLibrary(profiles: profiles, rootDirectory: environment.libraryDirectory)
+        pairMapping = PairAddressMapping(mapsTestPages: environment.servesTestPages)
         self.classifier = classifier
         self.shortcuts = StartPageView.shortcuts(includingTestPages: environment.servesTestPages)
         self.forcesDarkAppearance = environment.forcesDarkAppearance
@@ -111,6 +117,8 @@ final class SplitBrowserViewController: UIViewController {
             let pane = PaneView(paneID: id, session: paneTabs.current, shortcuts: shortcuts)
             pane.delegate = self
             paneTabs.delegate = self
+            pane.startPage.onShowPairs = { [weak self] in self?.presentPairs(from: id) }
+            pane.startPage.onOpenPair = { [weak self] pairID in self?.openPair(pairID) }
             containerView.addSubview(pane)
             panes[id] = pane
             updateTabIndicators(for: id)
@@ -137,10 +145,15 @@ final class SplitBrowserViewController: UIViewController {
         center.addObserver(self, selector: #selector(tabsDidChange(_:)), name: PaneTabs.didChangeNotification, object: nil)
         center.addObserver(self, selector: #selector(libraryDidChange(_:)),
                            name: ProfileLibrary.didChangeNotification, object: nil)
-        // Đọc dấu trang và lịch sử ngoài main thread; trước khi đọc xong, không ghi gì.
-        Task { [libraries] in
+        center.addObserver(self, selector: #selector(pairsDidChange), name: PairLibrary.didChangeNotification,
+                           object: pairs)
+        // Đọc dấu trang, lịch sử và cặp website ngoài main thread; trước khi đọc xong, không ghi gì.
+        // Không tự mở cặp nào khi khởi động.
+        Task { [libraries, pairs] in
             for id in SessionID.allCases { await libraries[id]?.load() }
+            await pairs.load()
         }
+        updateStartPagePairs()
 
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
             self.containerView.setNeedsLayout()
@@ -399,6 +412,7 @@ final class SplitBrowserViewController: UIViewController {
     private func swapPanes() {
         screenState.swapPositions()
         applyLayout(.none)
+        updateStartPagePairs()
         panes.values.forEach { $0.header.emphasizeBadge() }
         persistLayoutIfNeeded()
         UIAccessibility.post(notification: .layoutChanged, argument: nil)
@@ -412,6 +426,7 @@ final class SplitBrowserViewController: UIViewController {
         }
         screenState.toggleMaximize(id)
         applyLayout(.resize)
+        updateStartPagePairs()
         UIAccessibility.post(notification: .layoutChanged, argument: panes[id])
     }
 
@@ -547,6 +562,12 @@ final class SplitBrowserViewController: UIViewController {
     @objc private func tabsDidChange(_ notification: Notification) {
         guard let paneTabs = notification.object as? PaneTabs, tabs[paneTabs.pane] === paneTabs else { return }
         updateTabIndicators(for: paneTabs.pane)
+        updateStartPagePairs()
+        closePairScreensIfUnavailable()
+    }
+
+    @objc private func pairsDidChange() {
+        updateStartPagePairs()
     }
 
     @objc private func libraryDidChange(_ notification: Notification) {
@@ -558,7 +579,10 @@ final class SplitBrowserViewController: UIViewController {
 
     // MARK: Màn hình phụ
 
-    private func presentSheet(_ root: UIViewController, showsToolbar: Bool = false, from source: UIView?) {
+    /// `opensLarge`: biểu mẫu nhiều phần (trình sửa cặp) mở cao hết cỡ, như khi mở từ danh sách cặp; nửa màn
+    /// hình trên iPhone SE chỉ thấy được hai ô.
+    private func presentSheet(_ root: UIViewController, showsToolbar: Bool = false, opensLarge: Bool = false,
+                              from source: UIView?) {
         guard presentedViewController == nil, view.window != nil else { return }
         // Kết thúc nhập trong hai khung (bản nháp vẫn được giữ) để chỉ còn một lớp tránh bàn phím.
         view.endEditing(true)
@@ -566,7 +590,7 @@ final class SplitBrowserViewController: UIViewController {
         navigation.isToolbarHidden = !showsToolbar
         navigation.modalPresentationStyle = .pageSheet
         if let sheet = navigation.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
+            sheet.detents = opensLarge ? [.large()] : [.medium(), .large()]
             sheet.prefersGrabberVisible = true
         }
         navigation.popoverPresentationController?.sourceView = source
@@ -655,7 +679,7 @@ final class SplitBrowserViewController: UIViewController {
             let history = UIAction(title: "Lịch sử", image: UIImage(systemName: "clock")) { [weak self] _ in
                 self?.presentHistory(for: id, tabID: tabID)
             }
-            groups.append(UIMenu(options: .displayInline, children: [bookmark, bookmarks, history]))
+            groups.append(UIMenu(options: .displayInline, children: [bookmark, bookmarks, history] + pairMenuElements(from: id)))
         }
 
         let maximize = UIAction(
@@ -740,6 +764,116 @@ final class SplitBrowserViewController: UIViewController {
         }
     }
 
+    // MARK: Cặp website
+
+    /// Lý do không dùng cặp lúc này. Một khung đang xem tab riêng tư (kể cả khi bị ẩn vì khung kia phóng to)
+    /// thì ẩn mọi lệnh và hàng ghim của cặp ở cả hai khung; tab riêng tư nằm nền không ngăn.
+    private var pairContextIssue: String? {
+        for id in SessionID.allCases {
+            guard let paneTabs = tabs[id] else { return "Khung \(id.label) chưa sẵn sàng." }
+            if paneTabs.isClearingData { return "Khung \(id.label) đang xóa dữ liệu." }
+            if paneTabs.currentGroup == .private { return "Khung \(id.label) đang ở tab riêng tư." }
+            if paneTabs.profileID != pairs.profiles[id] { return "Hồ sơ của hai khung đã thay đổi." }
+        }
+        return nil
+    }
+
+    private var pairControllers: [SessionID: any PairPaneControlling] {
+        tabs.mapValues { $0 as any PairPaneControlling }
+    }
+
+    private func pairMenuElements(from id: SessionID) -> [UIMenuElement] {
+        guard pairContextIssue == nil else { return [] }
+        let list = UIAction(title: "Cặp website", image: UIImage(systemName: "rectangle.split.1x2")) { [weak self] _ in
+            self?.presentPairs(from: id)
+        }
+        let problems = pairCaptureStatus().problemMessages
+        let subtitle: String? = problems.isEmpty ? nil : problems.joined(separator: " ")
+        let saveCurrent = UIAction(
+            title: "Lưu cặp hiện tại", subtitle: subtitle, image: UIImage(systemName: "square.and.arrow.down.on.square"),
+            attributes: subtitle == nil && pairs.health.allowsWriting ? [] : .disabled
+        ) { [weak self] _ in self?.presentPairEditorForCurrentPages(from: id) }
+        return [list, saveCurrent]
+    }
+
+    private func presentPairs(from id: SessionID) {
+        guard pairContextIssue == nil else { return }
+        setActive(id)
+        presentSheet(PairListViewController(library: pairs, classifier: classifier, navigator: self),
+                     from: panes[id]?.header.moreButton)
+    }
+
+    /// Trình sửa nhận hai địa chỉ và bố cục tại đúng thời điểm này; trang có đổi sau đó cũng không tự cập nhật.
+    private func presentPairEditorForCurrentPages(from id: SessionID) {
+        guard pairContextIssue == nil else { return }
+        let capture = capturePair()
+        guard case .ready(let urls) = capture.urls, let urlA = urls[.a], let urlB = urls[.b] else { return }
+        setActive(id)
+        let editor = PairEditorViewController(
+            library: pairs, classifier: classifier, navigator: self, purpose: .saveCurrent,
+            values: .init(name: "", urlA: urlA.absoluteString, urlB: urlB.absoluteString, layout: capture.layout)
+        )
+        presentSheet(editor, opensLarge: true, from: panes[id]?.header.moreButton)
+    }
+
+    /// Bảng cặp đang mở mà bối cảnh không còn cho phép (ví dụ vừa chuyển sang tab riêng tư): đóng ngay để
+    /// không lộ tên hay địa chỉ.
+    private func closePairScreensIfUnavailable() {
+        guard pairContextIssue != nil, let navigation = presentedViewController as? UINavigationController,
+              navigation.viewControllers.first is PairListViewController
+                || navigation.viewControllers.first is PairEditorViewController
+        else { return }
+        pairRequests.cancel()
+        dismiss(animated: true)
+    }
+
+    private func finishOpeningPair(_ ticket: PairOpenRequests.Ticket) {
+        guard pairRequests.claim(ticket) else { return }
+        // Kiểm tra lại toàn bộ ngay trước khi áp dụng và áp dụng liền, không có khoảng chờ bất đồng bộ.
+        switch PairOpener.open(ticket.pairID, library: pairs, panes: pairControllers, mapping: pairMapping) {
+        case .success(let plan):
+            applyPairLayout(plan.layout)
+            if let pair = pairs.pair(id: plan.pairID) {
+                UIAccessibility.post(notification: .announcement,
+                                     argument: "Đã mở cặp \(pair.name): " + pair.placementDescription(axis: currentAxis))
+            }
+        case .failure(let rejection):
+            let alert = UIAlertController(title: "Chưa mở cặp", message: rejection.message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .default))
+            presentOnTop(alert)
+        }
+    }
+
+    /// Áp dụng thứ tự và tỉ lệ của cặp đúng một lần: kết thúc lượt kéo, thoát phóng to, giữ hướng máy.
+    /// Kéo lại thanh chia sau đó không sửa cặp đã lưu.
+    private func applyPairLayout(_ layout: LayoutSettings) {
+        dividerView.cancelActivePan()
+        let wasMaximized = screenState.arrangement.maximized != nil
+        screenState.apply(layout)
+        applyLayout(wasMaximized ? .resize : .snap)
+        persistLayoutIfNeeded()
+        updateStartPagePairs()
+        UIAccessibility.post(notification: .layoutChanged, argument: nil)
+    }
+
+    /// Lối vào cặp trên trang bắt đầu. Khi cả hai khung ở trang bắt đầu, cặp ghim chỉ hiện một lần ở khung
+    /// đầu tiên đang thấy; khung kia chỉ có lối vào danh sách.
+    private func updateStartPagePairs() {
+        let available = pairContextIssue == nil
+        let pinned = available ? pairs.pairs.pinned.prefix(3).map { pair in
+            StartPageView.PinnedPair(
+                id: pair.id, name: pair.name, hosts: "A · \(pair.host(of: .a))  B · \(pair.host(of: .b))",
+                placement: pair.placementDescription(axis: currentAxis)
+            )
+        } : []
+        let arrangement = screenState.arrangement
+        let visible = arrangement.maximized.map { [$0] } ?? [arrangement.first, arrangement.second]
+        let host = visible.first { tabs[$0]?.current.state.showsStartPage == true }
+        for id in SessionID.allCases {
+            panes[id]?.startPage.setPairs(available: available, pinned: pinned, showsPinned: id == host)
+        }
+    }
+
     // MARK: Xóa dữ liệu khung
 
     private func confirmClearData(for id: SessionID) {
@@ -748,7 +882,8 @@ final class SplitBrowserViewController: UIViewController {
         let alert = UIAlertController(
             title: "Xóa dữ liệu khung \(label)?",
             message: "Mọi tab thường và riêng tư của khung \(label) sẽ đóng. Cookie, dữ liệu đăng nhập, bộ nhớ đệm "
-                + "và danh sách lịch sử của khung \(label) sẽ bị xóa. Dấu trang và khung \(id.other.label) được giữ nguyên.",
+                + "và danh sách lịch sử của khung \(label) sẽ bị xóa. Dấu trang, cặp website đã lưu và khung "
+                + "\(id.other.label) được giữ nguyên.",
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: "Hủy", style: .cancel))
@@ -800,6 +935,12 @@ final class SplitBrowserViewController: UIViewController {
 
     /// Chỉ để unit test truy cập các tab của một khung.
     func paneTabs(for id: SessionID) -> PaneTabs? { tabs[id] }
+
+    /// Chỉ để unit test truy cập danh sách cặp website và bố cục đang dùng.
+    var pairLibrary: PairLibrary { pairs }
+    var currentArrangement: SplitArrangement { screenState.arrangement }
+    var currentLayout: LayoutSettings { screenState.persistedLayout }
+    func toggleMaximizeForTesting(_ id: SessionID) { toggleMaximize(id) }
     #endif
 }
 
@@ -839,11 +980,13 @@ extension SplitBrowserViewController: PaneTabsDelegate {
         pane.setLocked(tabs.isClearingData)
         pane.display(tabs.current)
         updateTabIndicators(for: tabs.pane)
+        updateStartPagePairs()
     }
 
     func paneTabs(_ tabs: PaneTabs, currentTabDidChangeState session: BrowserSession) {
         panes[tabs.pane]?.render()
         updateBookmarkIndicator(for: tabs.pane)
+        updateStartPagePairs()
     }
 
     func paneTabsDidBeginClearingData(_ tabs: PaneTabs) {
@@ -877,6 +1020,51 @@ extension SplitBrowserViewController: LibraryNavigator {
         else { return }
         let target = inNewTab || paneTabs.current.isPrivate ? paneTabs.newTab(in: .normal) : paneTabs.current
         target.open(url)
+    }
+}
+
+// MARK: - PairNavigator
+
+extension SplitBrowserViewController: PairNavigator {
+    func pairContextProblem() -> String? { pairContextIssue }
+
+    func pairCaptureStatus() -> PairCapture.Outcome {
+        PairCapture.capture(PairOpener.snapshots(pairControllers, mapping: pairMapping))
+    }
+
+    func capturePair() -> (urls: PairCapture.Outcome, layout: LayoutSettings) {
+        // Đang kéo thanh chia: hủy lượt kéo theo cơ chế sẵn có để lấy bố cục đã chốt, không lấy vị trí dở.
+        if screenState.isDraggingDivider { dividerView.cancelActivePan() }
+        return (pairCaptureStatus(), screenState.persistedLayout)
+    }
+
+    func bookmarks(for id: SessionID) -> [Bookmark] {
+        guard pairContextIssue == nil else { return [] }
+        return libraries[id]?.bookmarks.items ?? []
+    }
+
+    /// Chạm lặp cùng một cặp khi lệnh trước còn chờ được gộp. Bảng đang mở được đóng trước; lệnh chỉ được
+    /// áp dụng nếu vẫn là lệnh mới nhất khi bảng đã đóng.
+    func openPair(_ id: UUID) {
+        guard pairContextIssue == nil, let ticket = pairRequests.begin(id) else { return }
+        guard let presented = presentedViewController else {
+            finishOpeningPair(ticket)
+            return
+        }
+        if presented.isBeingDismissed, let coordinator = presented.transitionCoordinator {
+            // Bảng đang tự đóng: chờ đóng xong rồi mới kiểm tra lại và áp dụng. Vuốt đóng bị hủy (bảng ở lại)
+            // thì bỏ lệnh, không mở cặp phía sau bảng.
+            coordinator.animate(alongsideTransition: nil) { [weak self] context in
+                guard let self else { return }
+                if context.isCancelled {
+                    if pairRequests.pending == ticket { pairRequests.cancel() }
+                } else {
+                    finishOpeningPair(ticket)
+                }
+            }
+            return
+        }
+        dismiss(animated: true) { [weak self] in self?.finishOpeningPair(ticket) }
     }
 }
 

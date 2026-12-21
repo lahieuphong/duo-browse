@@ -204,6 +204,14 @@ struct SplitScreenState: Equatable, Sendable {
     mutating func toggleMaximize(_ id: SessionID) {
         arrangement.toggleMaximize(id)
     }
+
+    /// Áp dụng bố cục đã lưu của một cặp website: bỏ lượt kéo dở (không quay về điểm cũ), thoát phóng to,
+    /// đặt thứ tự và tỉ lệ đúng một lần. Đây là lựa chọn chủ động của người dùng, kể cả khi bàn phím đang mở.
+    mutating func apply(_ layout: LayoutSettings) {
+        dragOrigin = nil
+        arrangement = SplitArrangement(first: layout.first, firstFraction: layout.firstFraction)
+        keyboard?.userAdjusted = true
+    }
 }
 
 // MARK: - Engine bố cục

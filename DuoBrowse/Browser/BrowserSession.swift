@@ -41,6 +41,41 @@ final class BrowserSession: NSObject {
     /// Bản nháp ô địa chỉ. Chỉ nằm trong bộ nhớ và không bị điều hướng hay redirect ghi đè.
     var addressDraft: String?
 
+    /// Địa chỉ của tài liệu đang hiển thị đã tải thành công (chỉ trong RAM): URL cuối sau redirect của
+    /// lượt tải khung chính hoàn tất, không phải POST, mã HTTP 2xx/3xx. Đi theo đổi fragment hay
+    /// `history.pushState` trong cùng tài liệu; bị bỏ khi bắt đầu tải tài liệu khác, khi tải lỗi hoặc khi
+    /// tiến trình web dừng. Không dựa vào lịch sử.
+    private(set) var confirmedURL: URL?
+
+    /// Lượt mở do một cặp website khởi tạo trong tab này (chỉ trong RAM).
+    struct PairLanding: Equatable, Sendable {
+        enum Status: Equatable, Sendable {
+            case loading
+            /// Đã tải xong tại địa chỉ này (sau redirect).
+            case landed(URL)
+            case failed
+        }
+
+        let pairID: UUID
+        /// Địa chỉ đã lưu trong cặp (trước khi ánh xạ trang thử, trước redirect).
+        let requested: URL
+        var status: Status
+    }
+
+    private(set) var pairLanding: PairLanding?
+    private var pairNavigation: ObjectIdentifier?
+    /// Lượt điều hướng khung chính bắt đầu gần nhất: lỗi muộn của lượt cũ hơn không xóa xác nhận của lượt mới.
+    private var latestNavigation: ObjectIdentifier?
+
+    /// Tab trống sạch: trang bắt đầu, không bản nháp, không đang tải, không lỗi, không có Quay lại.
+    /// Thông báo “Đã xóa dữ liệu khung” trong tab trống mới không phải lỗi nên tab đó vẫn dùng lại được.
+    var isCleanStart: Bool {
+        guard let webView else { return false }
+        let issueAllowsReuse = state.issue == nil || state.issue == .dataCleared(pane: id)
+        return state.showsStartPage && (addressDraft ?? "").isEmpty && !webView.isLoading && webView.url == nil
+            && issueAllowsReuse && !webView.canGoBack
+    }
+
     private let classifier: AddressClassifier
     /// Chỉ tab thường có nơi ghi lịch sử; tab riêng tư luôn là `nil`.
     private weak var historyRecorder: (any HistoryRecording)?
@@ -106,6 +141,19 @@ final class BrowserSession: NSObject {
         }
     }
 
+    /// Mở địa chỉ của một cặp website. `requested` là địa chỉ đã lưu; `url` là địa chỉ thật sẽ tải
+    /// (chỉ khác ở UI test, nơi địa chỉ HTTPS giả được ánh xạ sang trang thử cục bộ).
+    func open(_ url: URL, forPair pairID: UUID, requested: URL) {
+        guard classifier.evaluateWebNavigation(to: url) == .allow else {
+            open(url)  // Báo đúng lý do bị chặn ngay trong tab.
+            return
+        }
+        addressDraft = nil
+        guard let navigation = load(url) else { return }
+        pairLanding = PairLanding(pairID: pairID, requested: requested, status: .loading)
+        pairNavigation = ObjectIdentifier(navigation)
+    }
+
     func goBack() {
         guard let webView, webView.canGoBack else { return }
         state.issue = nil
@@ -166,6 +214,10 @@ final class BrowserSession: NSObject {
         tracker.reset()
         historyRecorder = nil
         addressDraft = nil
+        confirmedURL = nil
+        pairLanding = nil
+        pairNavigation = nil
+        latestNavigation = nil
         if let webView {
             observations.forEach { $0.invalidate() }
             observations = []
@@ -180,10 +232,11 @@ final class BrowserSession: NSObject {
 
     // MARK: Chi tiết
 
-    private func load(_ url: URL) {
-        guard let webView else { return }
+    @discardableResult
+    private func load(_ url: URL) -> WKNavigation? {
+        guard let webView else { return nil }
         state.issue = nil
-        webView.load(URLRequest(url: url))
+        return webView.load(URLRequest(url: url))
     }
 
     private func reload() {
@@ -222,12 +275,38 @@ final class BrowserSession: NSObject {
         next.canGoForward = webView.canGoForward
         next.isLoading = webView.isLoading
         next.progress = webView.estimatedProgress
+        followSameDocumentChange(in: webView)
         state = next
+    }
+
+    /// Đổi fragment hoặc `history.pushState` không có lượt tải mới: tài liệu vẫn là tài liệu đã xác nhận,
+    /// địa chỉ mới (cùng scheme, host, cổng) thay thế. Mọi thay đổi khác làm mất xác nhận.
+    private func followSameDocumentChange(in webView: WKWebView) {
+        guard let confirmed = confirmedURL, let current = webView.url, current != confirmed else { return }
+        let sameOrigin = current.scheme?.lowercased() == confirmed.scheme?.lowercased()
+            && current.host()?.lowercased() == confirmed.host()?.lowercased() && current.port == confirmed.port
+        confirmedURL = !webView.isLoading && sameOrigin ? current : nil
+    }
+
+    /// Ghi nhận kết quả của một lượt điều hướng khung chính đã kết thúc (thành công hay không).
+    private func settleNavigation(_ key: ObjectIdentifier, completed: CompletedNavigation?) {
+        let succeeded = completed.map { navigation in
+            !navigation.isFormSubmission && navigation.statusCode.map { (200..<400).contains($0) } ?? true
+        } ?? false
+        if key == latestNavigation {
+            latestNavigation = nil
+            confirmedURL = succeeded ? completed?.url : nil
+        }
+        guard key == pairNavigation else { return }
+        pairNavigation = nil
+        pairLanding?.status = confirmedURL.map(PairLanding.Status.landed) ?? .failed
     }
 
     private func handleNavigationFailure(_ error: any Error, navigation: WKNavigation?, in webView: WKWebView) {
         guard webView === self.webView else { return }
-        tracker.failed(Self.key(navigation))
+        let key = Self.key(navigation)
+        tracker.failed(key)
+        settleNavigation(key, completed: nil)
         guard let issue = PageIssue.navigationFailure(error, wasFormSubmission: pendingNavigationIsFormSubmission)
         else { return }
         let nsError = error as NSError
@@ -341,7 +420,16 @@ extension BrowserSession: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         guard webView === self.webView else { return }
-        tracker.started(Self.key(navigation))
+        let key = Self.key(navigation)
+        tracker.started(key)
+        latestNavigation = key
+        // Tài liệu khác đang được tải: địa chỉ cũ không còn là trang đã xác nhận.
+        confirmedURL = nil
+        if pairLanding != nil, key != pairNavigation {
+            // Một điều hướng khác (người dùng bấm liên kết, gõ địa chỉ, Quay lại) đã thay lượt mở của cặp.
+            pairLanding = nil
+            pairNavigation = nil
+        }
         state.issue = nil
     }
 
@@ -362,9 +450,10 @@ extension BrowserSession: WKNavigationDelegate {
         guard webView === self.webView else { return }
         syncFromWebView()
         // Ghi lịch sử theo sự kiện hoàn tất của đúng lượt tải này, không theo từng thay đổi KVO.
-        if let completed = tracker.finished(Self.key(navigation), url: webView.url, title: webView.title) {
-            historyRecorder?.record(completed)
-        }
+        let key = Self.key(navigation)
+        let completed = tracker.finished(key, url: webView.url, title: webView.title)
+        if let completed { historyRecorder?.record(completed) }
+        settleNavigation(key, completed: completed)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
@@ -380,6 +469,14 @@ extension BrowserSession: WKNavigationDelegate {
         // Không tự tải lại để tránh vòng lặp; người dùng bấm Thử lại ở đúng tab này.
         Self.logger.error("Khung \(self.id.rawValue, privacy: .public): tiến trình WebContent đã dừng")
         tracker.reset()
+        // Chỉ coi là lượt mở cặp bị lỗi khi tab vẫn ở trang của cặp; đã rời trang thì tab không còn thuộc cặp.
+        if let status = pairLanding?.status {
+            let stillOnPairPage = if case .landed(let url) = status { url == confirmedURL } else { true }
+            if stillOnPairPage { pairLanding?.status = .failed } else { pairLanding = nil }
+        }
+        confirmedURL = nil
+        pairNavigation = nil
+        latestNavigation = nil
         state.issue = .processTerminated(lastURL: webView.url ?? state.url)
         syncFromWebView()
     }
