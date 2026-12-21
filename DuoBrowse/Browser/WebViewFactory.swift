@@ -1,19 +1,19 @@
 import WebKit
 
-/// Tạo cấu hình và WKWebView cho đúng một hồ sơ.
+/// Tạo cấu hình và WKWebView cho một tab.
 ///
-/// Kho dữ liệu được gán vào cấu hình TRƯỚC khi khởi tạo web view; mỗi hồ sơ có kho bền vững
-/// riêng theo UUID (cookie, localStorage, IndexedDB, cache). Không dùng kho mặc định và không
+/// Kho dữ liệu được gán vào cấu hình TRƯỚC khi khởi tạo web view và không bao giờ đổi sau đó:
+/// tab thường dùng kho bền vững theo UUID hồ sơ của khung (`WKWebsiteDataStore(forIdentifier:)`),
+/// tab riêng tư dùng kho tạm `nonPersistent()` riêng của khung. Không dùng kho mặc định và không
 /// dùng WKProcessPool để giả lập tách hồ sơ.
 struct WebViewFactory: Sendable {
-    let profileID: UUID
-    /// Chỉ bật khi chạy UI test ở bản DEBUG: phục vụ hai trang HTML cục bộ.
+    /// Chỉ bật khi chạy UI test ở bản DEBUG: phục vụ các trang HTML cục bộ.
     let servesTestPages: Bool
 
     @MainActor
-    func makeConfiguration() -> WKWebViewConfiguration {
+    func makeConfiguration(dataStore: WKWebsiteDataStore) -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: profileID)
+        configuration.websiteDataStore = dataStore
         configuration.allowsInlineMediaPlayback = true
         // Âm thanh chỉ phát khi người dùng chủ động; phần còn lại theo chính sách của trang.
         configuration.mediaTypesRequiringUserActionForPlayback = .audio
@@ -26,10 +26,12 @@ struct WebViewFactory: Sendable {
         return configuration
     }
 
+    /// `webView.A`/`webView.B`: chỉ web view của tab đang hiển thị nằm trong cây giao diện, nên UI test
+    /// luôn tìm được đúng một đối tượng cho mỗi khung.
     @MainActor
-    func makeWebView(for id: SessionID) -> WKWebView {
-        let webView = WKWebView(frame: .zero, configuration: makeConfiguration())
-        webView.accessibilityIdentifier = "webView.\(id.rawValue)"
+    func makeWebView(for pane: SessionID, dataStore: WKWebsiteDataStore) -> WKWebView {
+        let webView = WKWebView(frame: .zero, configuration: makeConfiguration(dataStore: dataStore))
+        webView.accessibilityIdentifier = "webView.\(pane.rawValue)"
         webView.allowsBackForwardNavigationGestures = true
         #if DEBUG
         webView.isInspectable = true
@@ -48,7 +50,8 @@ enum WebsiteDataCleaner {
         case dataRemoved
     }
 
-    /// Chỉ gọi sau khi mọi web view dùng hồ sơ này đã được dừng và gỡ bỏ.
+    /// Chỉ gọi sau khi mọi web view dùng hồ sơ này đã được dừng và gỡ bỏ. Không dùng để đóng nhóm
+    /// riêng tư: kho tạm chỉ cần được thả hết tham chiếu.
     ///
     /// `WKWebsiteDataStore.remove(forIdentifier:)` từ chối khi kho còn được dùng, nên thành công
     /// đồng nghĩa không còn trang nào của hồ sơ đang chạy để tạo lại cookie trong lúc xóa.

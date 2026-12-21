@@ -42,8 +42,11 @@ final class StartPageView: UIView {
 
     private let scrollView = UIScrollView()
     private var shortcutButtons: [UIButton] = []
+    private let note = UILabel()
+    private let sessionID: SessionID
 
     init(sessionID: SessionID, shortcuts: [Shortcut]) {
+        self.sessionID = sessionID
         super.init(frame: .zero)
         backgroundColor = Design.Palette.contentBackground
         accessibilityIdentifier = "start.\(sessionID.rawValue)"
@@ -64,14 +67,14 @@ final class StartPageView: UIView {
         }
 
         // Ghi chú ở cuối: khi khung thấp, lối tắt được ưu tiên hiển thị trước.
-        let note = UILabel()
-        note.text = "Hồ sơ riêng của khung \(sessionID.label). Chỉ kết nối khi bạn chọn lối tắt hoặc bấm Đi."
+        note.accessibilityIdentifier = "start.note.\(sessionID.rawValue)"
         note.font = .preferredFont(forTextStyle: .footnote)
         note.adjustsFontForContentSizeCategory = true
         note.textColor = .secondaryLabel
         note.numberOfLines = 0
         stack.addArrangedSubview(note)
         stack.setCustomSpacing(Design.Spacing.m, after: shortcutButtons.last ?? note)
+        setPrivate(false)
 
         stack.translatesAutoresizingMaskIntoConstraints = false
         scrollView.addSubview(stack)
@@ -99,6 +102,16 @@ final class StartPageView: UIView {
 
     func setEnabled(_ enabled: Bool) {
         shortcutButtons.forEach { $0.isEnabled = enabled }
+    }
+
+    /// Ghi chú cuối trang theo loại tab. Không hứa hẹn ẩn danh.
+    func setPrivate(_ isPrivate: Bool) {
+        let label = sessionID.label
+        note.text = isPrivate
+            ? "Tab riêng tư của khung \(label): cookie và dữ liệu trang chỉ nằm trong bộ nhớ, bị bỏ khi đóng tab "
+                + "riêng tư cuối cùng của khung \(label). Không lưu lịch sử hay dấu trang. Trang web, nhà mạng "
+                + "hoặc quản trị mạng vẫn có thể thấy bạn truy cập gì."
+            : "Hồ sơ riêng của khung \(label). Chỉ kết nối khi bạn chọn lối tắt hoặc bấm Đi."
     }
 
     private static func makeButton(for shortcut: Shortcut, sessionID: SessionID) -> UIButton {

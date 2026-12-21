@@ -47,6 +47,17 @@ final class LoadingProgressPresenter {
         }
     }
 
+    /// Bỏ lượt tải đang theo dõi (khi khung chuyển sang tab khác): hủy hẹn giờ cũ và ẩn thanh ngay.
+    /// Lần cập nhật kế tiếp được coi như bắt đầu theo dõi từ đầu.
+    func reset() {
+        cancelPending?()
+        cancelPending = nil
+        generation += 1
+        isLoading = false
+        progress = 0
+        setHidden()
+    }
+
     private func beginLoad() {
         cancelPending?()
         generation += 1

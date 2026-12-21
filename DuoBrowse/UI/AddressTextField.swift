@@ -3,8 +3,12 @@ import UIKit
 /// Ô nhập địa chỉ hoặc từ khóa: không tự sửa chữ, phím "Đi", biểu tượng bên trái.
 final class AddressTextField: UITextField {
     private let iconView = UIImageView()
+    /// Ngôi sao bên phải khi trang hiện tại đã có trong dấu trang (ẩn lúc sửa địa chỉ).
+    let bookmarkIndicator = UIImageView(image: UIImage(systemName: "star.fill"))
+    private let baseAccessibilityLabel: String
 
     init(identifier: String, accessibilityLabel label: String) {
+        baseAccessibilityLabel = label
         super.init(frame: .zero)
         borderStyle = .none
         backgroundColor = .tertiarySystemFill
@@ -32,8 +36,21 @@ final class AddressTextField: UITextField {
         leftViewMode = .always
         setSymbol("magnifyingglass")
 
+        bookmarkIndicator.tintColor = .systemYellow
+        bookmarkIndicator.contentMode = .scaleAspectFit
+        bookmarkIndicator.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .footnote)
+        bookmarkIndicator.accessibilityIdentifier = identifier.replacingOccurrences(of: "address.", with: "bookmarked.")
+        rightView = bookmarkIndicator
+        rightViewMode = .never
+
         accessibilityIdentifier = identifier
         accessibilityLabel = label
+    }
+
+    /// Đánh dấu trang hiện tại đã được lưu; VoiceOver đọc kèm trong nhãn của ô địa chỉ.
+    func setBookmarked(_ bookmarked: Bool) {
+        rightViewMode = bookmarked ? .unlessEditing : .never
+        accessibilityLabel = bookmarked ? baseAccessibilityLabel + ", đã lưu dấu trang" : baseAccessibilityLabel
     }
 
     @available(*, unavailable)
@@ -45,6 +62,10 @@ final class AddressTextField: UITextField {
 
     override func leftViewRect(forBounds bounds: CGRect) -> CGRect {
         super.leftViewRect(forBounds: bounds).offsetBy(dx: 8, dy: 0)
+    }
+
+    override func rightViewRect(forBounds bounds: CGRect) -> CGRect {
+        super.rightViewRect(forBounds: bounds).offsetBy(dx: -8, dy: 0)
     }
 
     override func textRect(forBounds bounds: CGRect) -> CGRect {

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Trạng thái hiển thị của một phiên, đọc từ WKWebView qua KVO và các callback điều hướng.
+/// Trạng thái hiển thị của một tab, đọc từ WKWebView qua KVO và các callback điều hướng.
 struct BrowserState: Equatable, Sendable {
     var url: URL?
     var title: String?
@@ -10,7 +10,6 @@ struct BrowserState: Equatable, Sendable {
     var progress: Double = 0
     var showsStartPage = true
     var issue: PageIssue?
-    var isClearingData = false
 
     /// Host thật của trang (không phải tiêu đề do trang tự đặt).
     var displayAddress: String? { Self.displayAddress(for: url) }
@@ -39,10 +38,12 @@ struct PageIssue: Equatable, Sendable {
         case retry(URL)
         case openSecureAlternative(URL)
         case openExternally(URL)
+        /// Xóa lại danh sách lịch sử của khung sau khi lần xóa dữ liệu trước chưa ghi được xuống máy.
+        case retryClearingHistory
 
         var title: String {
             switch self {
-            case .retry: "Thử lại"
+            case .retry, .retryClearingHistory: "Thử lại"
             case .openSecureAlternative: "Thử HTTPS"
             case .openExternally: "Mở bên ngoài"
             }
@@ -129,6 +130,20 @@ struct PageIssue: Equatable, Sendable {
                   message: "Trang muốn mở cửa sổ mới (thường dùng cho đăng nhập). "
                       + "Nếu mở bên ngoài, phiên đăng nhập ở đó có thể khác khung này.",
                   action: externalURL.map(Action.openExternally))
+    }
+
+    /// Kết quả xóa dữ liệu khung, hiện trong tab trống mới của khung đó.
+    static func dataCleared(pane: SessionID) -> PageIssue {
+        PageIssue(symbolName: "checkmark.circle", title: "Đã xóa dữ liệu khung \(pane.label)",
+                  message: "Đã đóng mọi tab, xóa cookie, dữ liệu đăng nhập, bộ nhớ đệm và lịch sử của khung "
+                      + "\(pane.label). Dấu trang được giữ.",
+                  action: nil)
+    }
+
+    static func historyNotCleared(pane: SessionID) -> PageIssue {
+        PageIssue(symbolName: "exclamationmark.triangle", title: "Chưa xóa xong dữ liệu khung \(pane.label)",
+                  message: "Đã đóng mọi tab và xóa dữ liệu website, nhưng chưa xóa được danh sách lịch sử trên máy.",
+                  action: .retryClearingHistory)
     }
 
     static func unsupportedContent(externalURL: URL?) -> PageIssue {

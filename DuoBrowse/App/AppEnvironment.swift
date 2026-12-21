@@ -9,6 +9,8 @@ struct AppEnvironment {
     static let keepLayoutArgument = "-DuoBrowseKeepLayout"
     static let reduceMotionArgument = "-DuoBrowseReduceMotion"
     static let darkAppearanceArgument = "-DuoBrowseDarkAppearance"
+    /// Giữ dấu trang/lịch sử của lần chạy UI test trước (kiểm tra việc mở lại app).
+    static let keepLibraryArgument = "-DuoBrowseKeepLibrary"
 
     let defaults: UserDefaults
     /// UI test: dùng hồ sơ và cài đặt riêng, phục vụ trang HTML cục bộ.
@@ -19,6 +21,10 @@ struct AppEnvironment {
     var forcesReducedMotion = false
     /// UI test chụp giao diện tối (simulator không phải lúc nào cũng áp dụng giao diện hệ thống cho app).
     var forcesDarkAppearance = false
+    /// Thư mục dấu trang và lịch sử (theo UUID hồ sơ). Mặc định là một thư mục tạm riêng, để môi trường
+    /// tạo trong unit test không bao giờ chạm dữ liệu thật; `make` đặt thư mục Application Support.
+    var libraryDirectory = FileManager.default.temporaryDirectory
+        .appending(path: "DuoBrowse-\(UUID().uuidString)", directoryHint: .isDirectory)
 
     var servesTestPages: Bool { isUITesting }
 
@@ -35,6 +41,11 @@ struct AppEnvironment {
         environment: ProcessInfo.processInfo.environment
     )
 
+    /// `Application Support/<tên>`: không đồng bộ iCloud; thư mục được loại khỏi bản sao lưu khi ghi lần đầu.
+    static func applicationSupportDirectory(named name: String) -> URL {
+        URL.applicationSupportDirectory.appending(path: name, directoryHint: .isDirectory)
+    }
+
     static func make(arguments: [String], environment: [String: String]) -> AppEnvironment {
         let isHostedUnitTest = environment["XCTestConfigurationFilePath"] != nil
             || environment["XCTestBundlePath"] != nil
@@ -45,12 +56,22 @@ struct AppEnvironment {
             if !arguments.contains(keepLayoutArgument) {
                 SettingsStore.resetLayout(in: suite)
             }
+            // Dấu trang và lịch sử thử nghiệm nằm riêng, bắt đầu trống trừ khi test kiểm tra việc mở lại app.
+            let library = applicationSupportDirectory(named: "DuoBrowse-UITesting")
+            if !arguments.contains(keepLibraryArgument) {
+                try? FileManager.default.removeItem(at: library)
+            }
             var environment = AppEnvironment(defaults: suite, isUITesting: true, isHostedUnitTest: false)
             environment.forcesReducedMotion = arguments.contains(reduceMotionArgument)
             environment.forcesDarkAppearance = arguments.contains(darkAppearanceArgument)
+            environment.libraryDirectory = library
             return environment
         }
         #endif
-        return AppEnvironment(defaults: .standard, isUITesting: false, isHostedUnitTest: isHostedUnitTest)
+        var result = AppEnvironment(defaults: .standard, isUITesting: false, isHostedUnitTest: isHostedUnitTest)
+        if !isHostedUnitTest {
+            result.libraryDirectory = applicationSupportDirectory(named: "DuoBrowse")
+        }
+        return result
     }
 }

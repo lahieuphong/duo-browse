@@ -35,6 +35,8 @@ enum Design {
 
         /// Dưới bề rộng này, Quay lại chuyển vào menu Thêm để ô địa chỉ còn đủ chỗ.
         static let compactToolbarWidth: CGFloat = 320
+        /// Dưới bề rộng này, nút Các tab cũng chuyển vào menu Thêm (thành “Các tab (n)”).
+        static let narrowToolbarWidth: CGFloat = 290
     }
 
     enum Duration {
@@ -57,6 +59,13 @@ enum Design {
         static let inactiveBadgeBorder = UIColor.secondaryLabel
         static let handle = UIColor.tertiaryLabel
         static let handleDragging = UIColor.label
+        /// Nền thanh công cụ của tab riêng tư: màu đặc, khác hẳn tab thường ở cả giao diện sáng và tối.
+        static let privateToolbarBackground = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.19, green: 0.16, blue: 0.32, alpha: 1)
+                : UIColor(red: 0.89, green: 0.87, blue: 0.98, alpha: 1)
+        }
+        static let privateAccent = UIColor.systemIndigo
     }
 }
 

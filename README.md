@@ -1,6 +1,6 @@
 # DuoBrowse
 
-DuoBrowse là app iPhone có hai khung duyệt web thật dùng `WKWebView`. Khung **A** ở trên, khung **B** ở dưới (ở chế độ ngang thì A bên trái, B bên phải). Mỗi khung có lịch sử, cookie và hồ sơ đăng nhập riêng. Hai khung tải trang cùng lúc được và không làm ảnh hưởng nhau.
+DuoBrowse là app iPhone có hai khung duyệt web thật dùng `WKWebView`. Khung **A** ở trên, khung **B** ở dưới (ở chế độ ngang thì A bên trái, B bên phải). Mỗi khung có hồ sơ đăng nhập, cookie, các tab, dấu trang và lịch sử riêng, cùng nhóm tab riêng tư chỉ nằm trong bộ nhớ. Hai khung tải trang cùng lúc được và không làm ảnh hưởng nhau.
 
 - Ngôn ngữ và công nghệ: Swift (Swift 6 language mode), iOS 17.0 trở lên. App dùng SwiftUI làm vỏ, phần bố cục, bàn phím và WebKit viết bằng UIKit.
 - Chỉ dùng API công khai. Không có thư viện bên thứ ba, backend, iframe hay proxy.
@@ -79,7 +79,16 @@ Lưu ý khi dùng Personal Team miễn phí: app chỉ dùng được 7 ngày, s
 
 ## 5. Cách dùng
 
-- **Thanh công cụ của mỗi khung** (một hàng, giống nhau ở A và B): nhãn A/B, Quay lại, ô địa chỉ, Tải lại/Dừng, nút **Thêm** (⋯). Mọi nút có vùng chạm 44 × 44 pt. Khi khung quá hẹp, Quay lại chuyển vào menu Thêm.
+- **Thanh công cụ của mỗi khung** (một hàng, giống nhau ở A và B): nhãn A/B, Quay lại, ô địa chỉ, Tải lại/Dừng, nút **Các tab** (biểu tượng ghi số tab của nhóm đang xem), nút **Thêm** (⋯). Mọi nút có vùng chạm 44 × 44 pt. Khi khung hẹp dưới 320 pt, Quay lại chuyển vào menu Thêm; dưới 290 pt, nút Các tab cũng chuyển vào đó thành **Các tab (n)**. Không có dải tab ngang cố định.
+- **Tab**:
+  - Mỗi khung bắt đầu với một tab thường ở trang bắt đầu (tab trống không gửi yêu cầu mạng). Bấm nút Các tab để mở **Các tab · Khung A** (hoặc B): nhóm **Thường** và **Riêng tư**, dấu chọn ở tab đang xem, tiêu đề ngắn và tên miền thật, nút đóng từng tab, **+** để mở tab mới, **Đóng tất cả** (có hỏi lại, chỉ đóng nhóm đang xem của khung đó). Không có ảnh thu nhỏ.
+  - Chọn một tab là quay về đúng trang đó: không tải lại, giữ vị trí đọc, chữ đang gõ trong trang, bản nháp ô địa chỉ và Quay lại/Tiến của riêng tab đó. Đổi nhóm thì về tab chọn gần nhất của nhóm.
+  - Đóng tab nền không đổi tab đang xem. Đóng tab đang xem thì chọn tab kế bên (nếu không có thì tab trước). Đóng tab thường cuối cùng thì còn một tab trống mới. Đóng tab riêng tư cuối cùng thì phiên riêng tư kết thúc và khung về tab thường đã xem trước đó.
+  - Tab ở nền vẫn tải tiếp nhưng không bao giờ chiếm giao diện, đổi khung đang dùng, hiện hộp thoại hay mở app khác; hộp thoại JavaScript của tab nền nhận ngay kết quả mặc định (OK/Hủy). Tiến trình web của một tab bị hệ thống dừng thì chính tab đó báo **Thử lại** (không gửi lại POST).
+  - Tab được giữ khi app xuống nền, nhưng không được lưu: thoát hẳn app rồi mở lại thì mỗi khung lại bắt đầu với một tab trống.
+- **Dấu trang** (chỉ ở tab thường): menu Thêm có **Thêm dấu trang** (hoặc **Sửa dấu trang** khi trang đã lưu) và **Dấu trang**. Trước khi lưu, bạn xem và sửa được tên lẫn địa chỉ. Chỉ lưu địa chỉ HTTPS; địa chỉ gõ sai báo lỗi chứ không bao giờ thành tìm kiếm. Trang đã lưu có ngôi sao vàng ở bên phải ô địa chỉ. Danh sách tìm được theo tên hoặc tên miền; chạm để mở ở tab hiện tại, nhấn giữ để **Mở trong tab mới**, **Sửa** hoặc **Xóa** (vuốt sang trái rồi bấm Xóa cũng được). Dấu trang theo hồ sơ: A và B lưu được cùng một trang với tên khác nhau; trong một hồ sơ, lưu lại cùng địa chỉ thì sửa mục cũ.
+- **Lịch sử** (chỉ ở tab thường): mặc định **tắt** cho cả hai khung. Màn hình **Lịch sử · Khung A** giải thích sẽ lưu gì và có nút **Bật lưu lịch sử cho khung A** (B bật riêng); bật xong có thể tắt lại. Không ghi bù những trang đã mở trước khi bật. Chỉ ghi trang HTTPS tải xong ở khung chính của tab thường; tải lại liên tiếp cùng trang gộp làm một; tối đa 500 mục, mới nhất trước, chia nhóm Hôm nay/Hôm qua/ngày cụ thể; tìm theo tên hoặc tên miền. **Tắt** và **Xóa lịch sử…** là hai thao tác riêng; xóa (có hỏi lại) không đăng xuất website, không xóa dấu trang và không đổi Quay lại/Tiến.
+- **Tab riêng tư**: mở từ nhóm Riêng tư trong danh sách tab. Khi đang xem tab riêng tư, thanh công cụ đổi sang nền tím nhạt và luôn có biểu tượng mắt gạch chéo (VoiceOver đọc “Tab riêng tư, khung A”), kể cả khi phóng to. Các tab riêng tư của một khung dùng chung một kho dữ liệu tạm trong bộ nhớ, tách khỏi hồ sơ thường và khỏi khung kia. Chuyển sang nhóm Thường vẫn giữ nhóm riêng tư trong RAM cho tới khi bạn đóng tab riêng tư cuối cùng. Tab riêng tư không có dấu trang hay lịch sử. **Chia sẻ** và **Mở liên kết bên ngoài** từ tab riêng tư luôn hỏi lại vì liên kết sẽ rời chế độ riêng tư. Đây không phải chế độ ẩn danh: website, nhà mạng hay quản trị mạng vẫn có thể thấy bạn truy cập gì.
 - **Khung đang dùng**: khung vừa được chạm, cuộn hoặc dùng thanh công cụ có nhãn chữ đậm trên nền xanh; khung kia có nhãn viền. Trang của khung kia không bị làm mờ, và lần chạm đầu tiên vào khung đó vẫn có tác dụng (ví dụ mở liên kết ngay). Tải nền hay chuyển hướng không đổi khung đang dùng.
 - **Trang bắt đầu**: các lối tắt (Apple Developer, Wikipedia tiếng Việt, Swift.org, MDN) nằm gọn ngay dưới ô địa chỉ. Muốn mở địa chỉ hoặc tìm kiếm, dùng ô địa chỉ của khung. App chỉ kết nối mạng khi bạn chọn lối tắt hoặc bấm Đi.
 - **Ô địa chỉ**:
@@ -88,7 +97,7 @@ Lưu ý khi dùng Personal Team miễn phí: app chỉ dùng được 7 ngày, s
   - `apple.com` sẽ được mở thành `https://apple.com`. `thời tiết Huế` sẽ được tìm trên Google, với truy vấn được mã hóa bằng `URLComponents`.
   - Địa chỉ `http://` bị chặn; thông báo có nút **Thử HTTPS**. `javascript:`, `data:`, `file:`, các scheme lạ và URL chứa tên đăng nhập hoặc mật khẩu đều bị chặn, và không bao giờ được gửi sang công cụ tìm kiếm.
 - **Tiến độ và lỗi**: đường tiến độ 2 pt ngay dưới thanh công cụ chỉ hiện khi trang tải lâu hơn khoảng 0,14 giây, và ẩn ngay khi tải xong, dừng hoặc lỗi. **Dừng** có tác dụng ngay. Lỗi tải hiện thành thông báo ngắn có **Thử lại** ở đúng khung đó; khung kia không bị chặn. Dừng tải không bị coi là lỗi.
-- **Menu Thêm**, theo nhóm: điều hướng (Tiến); bố cục (Phóng to/Chia lại, Đổi chỗ, Chia đều); chia sẻ (Chia sẻ, Mở liên kết bên ngoài); cuối cùng là **Xóa dữ liệu khung A** hoặc **Xóa dữ liệu khung B**, luôn đúng tên hồ sơ kể cả sau khi đổi chỗ.
+- **Menu Thêm**, theo nhóm: điều hướng (Tiến, và Quay lại/Các tab khi khung hẹp); thư viện (Thêm/Sửa dấu trang, Dấu trang, Lịch sử — chỉ ở tab thường); bố cục (Phóng to/Chia lại, Đổi chỗ, Chia đều); chia sẻ (Chia sẻ, Mở liên kết bên ngoài); cuối cùng là **Xóa dữ liệu khung A** hoặc **Xóa dữ liệu khung B**, luôn đúng tên hồ sơ kể cả sau khi đổi chỗ.
 - **Thanh chia**:
   - Chia dọc thì A/B trên–dưới, xoay ngang thì trái–phải. Tay nắm 36 × 5 pt xoay theo trục.
   - Kéo tay nắm để đổi tỉ lệ. Khi kéo, tay nắm đậm lên và một nhãn tạm như “40/60” (theo thứ tự trên/trái trước) hiện cạnh tay nắm. Mỗi khung được giữ trong khoảng 25–75% và không nhỏ hơn kích thước tối thiểu.
@@ -107,12 +116,19 @@ Lưu ý khi dùng Personal Team miễn phí: app chỉ dùng được 7 ngày, s
 
 ## 6. Dữ liệu và quyền riêng tư
 
-- Mỗi khung dùng một `WKWebsiteDataStore(forIdentifier:)` riêng. Hai UUID được tạo đúng một lần, lưu trong `UserDefaults` và giữ nguyên qua các lần mở app. Nếu dữ liệu lưu bị hỏng hoặc hai UUID trùng nhau, app tự tạo lại.
-- App chỉ lưu bốn giá trị: hai UUID, thứ tự hai khung và tỉ lệ chia. App **không** lưu URL, lịch sử hay dữ liệu form.
-- **Xóa dữ liệu khung A** (hoặc **khung B**): app hỏi xác nhận, dừng trang, sau đó chỉ xóa kho dữ liệu của khung đó (cookie, bộ nhớ đệm, lưu trữ) và tạo lại `WKWebView`, nên lịch sử của khung cũng sạch. Khung còn lại không bị ảnh hưởng.
-- Log chỉ ghi tên khung và mã lỗi; không ghi URL, cookie, nội dung trang hay dữ liệu nhập. App không chèn script vào website.
+- **Hồ sơ**: tab thường của mỗi khung dùng một `WKWebsiteDataStore(forIdentifier:)` riêng. Hai UUID được tạo đúng một lần, lưu trong `UserDefaults` và giữ nguyên qua các lần mở app và khi nâng cấp từ bản 02 (cùng thứ tự, tỉ lệ và các phiên đăng nhập). Nếu dữ liệu lưu bị hỏng hoặc hai UUID trùng nhau, app tự tạo lại. App không nhập gì từ dữ liệu của WebKit.
+- **Tab riêng tư**: mỗi khung có một `WKWebsiteDataStore.nonPersistent()` riêng, tạo khi mở tab riêng tư đầu tiên của khung và dùng chung cho các tab riêng tư của khung đó. Như vậy có bốn kho tách biệt: thường A, thường B, riêng tư A, riêng tư B. Đóng tab riêng tư cuối cùng thì mọi web view và tham chiếu tới kho tạm của khung bị bỏ; mở lại là phiên mới, không còn cookie cũ. Địa chỉ, tiêu đề, bản nháp, lịch sử và gợi ý của tab riêng tư không bao giờ được ghi xuống máy, `UserDefaults` hay log. Khi app rời trạng thái hoạt động mà còn tab riêng tư, cả cửa sổ (kể cả danh sách tab, ô địa chỉ đang mở) được che trước khi hệ thống chụp ảnh cho trình chuyển app, và lớp che được gỡ khi quay lại.
+- **Những gì được lưu**:
+  - `UserDefaults`: chỉ hai UUID, thứ tự hai khung và tỉ lệ chia.
+  - `Application Support/DuoBrowse/Profiles/<UUID>/bookmarks.json`: chỉ có khi bạn lưu dấu trang — tên và địa chỉ HTTPS bạn đã xác nhận.
+  - `Application Support/DuoBrowse/Profiles/<UUID>/history.json`: tùy chọn bật/tắt lịch sử của hồ sơ, và chỉ khi bạn bật thì có thêm địa chỉ HTTPS, tiêu đề và thời điểm của các trang tải xong ở tab thường.
+  - Danh sách tab đang mở **không** được lưu. Không có tệp khôi phục phiên.
+- **Cách lưu**: JSON có số phiên bản, ghi nguyên tử với bảo vệ tệp (`completeUntilFirstUserAuthentication`), mỗi hồ sơ một chuỗi ghi tuần tự ngoài main thread; thư mục được loại khỏi bản sao lưu và không đồng bộ iCloud. Tệp thiếu nghĩa là chưa có dữ liệu. Tệp hỏng, do phiên bản mới hơn ghi hoặc không đọc được thì phần đó chuyển sang chỉ đọc kèm thông báo: **Thử đọc lại**, hoặc **Bắt đầu danh sách mới** (tệp cũ được đổi tên và giữ lại). App không bao giờ âm thầm ghi đè tệp hỏng bằng danh sách trống. Hết dung lượng hoặc lỗi ghi được báo trong màn hình tương ứng kèm **Thử lưu lại**; dữ liệu vẫn còn trong bộ nhớ.
+- **Địa chỉ không bao giờ được lưu** (dấu trang và lịch sử dùng chung một chính sách): không phải HTTPS (trang bắt đầu, trang thử nghiệm, trang lỗi), có tên đăng nhập/mật khẩu, hoặc có dấu hiệu chứa bí mật — tham số ở query hay fragment như `code`, `token`, `access_token`, `id_token`, `session`, `password`, `key`, `signature`, `X-Amz-Signature`, `otp`, `invite`… và tên ghép chứa chúng như `api_token`, `PHPSESSID`, `auth_key`, kể cả tham số `;jsessionid=` trong đường dẫn; giá trị dạng JWT hoặc chuỗi ngẫu nhiên rất dài; đường dẫn kiểu `/reset-password`, `/oauth`, `/callback`, `/magic-link`. Với địa chỉ đáng ngờ, cả địa chỉ lẫn tiêu đề đều bị bỏ. Địa chỉ đọc từ đĩa được kiểm tra lại trước khi hiện và trước khi mở, và vẫn đi qua bộ phân loại địa chỉ như khi gõ tay. So trùng chỉ chuẩn hóa scheme, tên miền và cổng mặc định; đường dẫn, query và fragment giữ nguyên.
+- **Xóa dữ liệu khung A** (hoặc **khung B**): hộp xác nhận nói rõ sẽ đóng mọi tab thường và riêng tư của khung đó, xóa dữ liệu website và danh sách lịch sử, giữ dấu trang và khung kia. Bấm Hủy thì không đổi gì. Khi xác nhận, app khóa khung, dừng và đóng mọi tab (kể cả tab đang tải), chặn các lượt ghi lịch sử cũ, bỏ kho riêng tư, xóa kho dữ liệu của UUID thường đúng một lần, rồi mở một tab thường trống báo đúng kết quả. Nếu chỉ xóa được một phần (ví dụ không ghi được danh sách lịch sử trống), thông báo trong tab nêu phần thất bại và có **Thử lại** (vẫn bấm được khi lúc đó đang mở màn hình khác). Khung còn lại không bị ảnh hưởng.
+- Log chỉ ghi tên khung và mã lỗi; không ghi URL, cookie, tiêu đề, nội dung trang hay dữ liệu nhập. App không chèn script vào website.
 - Camera và micro luôn bị từ chối. App không xin quyền vị trí và không chạy ở chế độ nền.
-- `PrivacyInfo.xcprivacy` khai báo việc dùng `UserDefaults` với lý do `CA92.1`. App không thu thập hay theo dõi dữ liệu.
+- `PrivacyInfo.xcprivacy` khai báo việc dùng `UserDefaults` với lý do `CA92.1`. Bản 03 không dùng thêm API cần khai báo lý do (không đọc thời gian tạo/sửa tệp, dung lượng trống hay thời gian khởi động). Dấu trang và lịch sử chỉ nằm trên máy, không gửi đi đâu, nên app không thu thập hay theo dõi dữ liệu.
 
 ## 7. Cấu trúc mã nguồn
 
@@ -122,16 +138,24 @@ Lưu ý khi dùng Personal Team miễn phí: app chỉ dùng được 7 ngày, s
 | `DuoBrowse/Model/AddressClassifier.swift` | Phân loại địa chỉ, từ khóa và chuỗi nguy hiểm |
 | `DuoBrowse/Model/SplitLayout.swift` | Tỉ lệ, đổi chỗ, phóng to, ngữ cảnh bàn phím; `SplitLayoutEngine` tính frame (hàm thuần) |
 | `DuoBrowse/Model/SettingsStore.swift` | Lưu UUID hồ sơ, thứ tự và tỉ lệ |
-| `DuoBrowse/Model/BrowserState.swift` | Trạng thái hiển thị của mỗi khung và các banner lỗi |
-| `DuoBrowse/Browser/BrowserSession.swift` | Một phiên WebKit: theo dõi KVO, `WKNavigationDelegate`, `WKUIDelegate`, xóa dữ liệu |
-| `DuoBrowse/Browser/WebViewFactory.swift` | Tạo `WKWebViewConfiguration` với kho dữ liệu riêng; `WebsiteDataCleaner` |
+| `DuoBrowse/Model/BrowserState.swift` | Trạng thái hiển thị của mỗi tab và các banner lỗi/thông báo |
+| `DuoBrowse/Model/TabCollection.swift` | `TabID`, nhóm Thường/Riêng tư và quy tắc chọn, đóng tab (thuần) |
+| `DuoBrowse/Model/URLSafetyPolicy.swift` | Chính sách URL dùng chung cho dấu trang và lịch sử: HTTPS, bí mật, chuẩn hóa |
+| `DuoBrowse/Model/Bookmarks.swift`, `History.swift` | Danh sách dấu trang, lịch sử (giới hạn 500, gộp tải lại, nhóm theo ngày), `HistoryPolicy`, `NavigationTracker` |
+| `DuoBrowse/Storage/LibraryFileStore.swift` | Đọc/ghi JSON có phiên bản, ghi nguyên tử, bảo vệ tệp, giữ lại tệp hỏng |
+| `DuoBrowse/Storage/ProfileLibrary.swift` | Dấu trang, lịch sử và tùy chọn lịch sử của một hồ sơ; chuỗi ghi tuần tự; chặn ghi muộn |
+| `DuoBrowse/Browser/BrowserSession.swift` | Một tab: WKWebView, KVO, `WKNavigationDelegate`, `WKUIDelegate`, hộp thoại kết thúc đúng một lần, ghi lịch sử theo sự kiện tải xong |
+| `DuoBrowse/Browser/PaneTabs.swift` | Các tab của một khung, kho riêng tư `nonPersistent()` của khung, xóa dữ liệu ở cấp khung |
+| `DuoBrowse/Browser/WebViewFactory.swift` | Tạo `WKWebViewConfiguration` với kho dữ liệu truyền vào trước khi tạo web view; `WebsiteDataCleaner` |
 | `DuoBrowse/Browser/TestPages.swift` | Trang HTML cục bộ (hai trang dài, trang tải chậm, trang lỗi, trang chuyển hướng), **chỉ có trong bản Debug** khi chạy UI test |
-| `DuoBrowse/UI/SplitBrowserViewController.swift` | Bố cục hai khung, chuyển động ngắt được, khung đang dùng, thanh chia, bàn phím, menu |
-| `DuoBrowse/UI/PaneView.swift`, `PaneHeaderView.swift` | Một khung và thanh công cụ dùng chung của nó |
+| `DuoBrowse/UI/SplitBrowserViewController.swift` | Bố cục hai khung, chuyển động ngắt được, khung đang dùng, thanh chia, bàn phím, menu, lớp che riêng tư |
+| `DuoBrowse/UI/PaneView.swift`, `PaneHeaderView.swift` | Một khung sống lâu dài (hiển thị tab đang chọn) và thanh công cụ dùng chung của nó |
+| `DuoBrowse/UI/TabListViewController.swift` | Danh sách tab của một khung |
+| `DuoBrowse/UI/BookmarkListViewController.swift`, `BookmarkEditorViewController.swift`, `HistoryListViewController.swift`, `LibraryStatus.swift` | Màn hình dấu trang, sửa dấu trang, lịch sử và thông báo lỗi đọc/ghi |
 | `DuoBrowse/UI/DividerView.swift`, `StartPageView.swift`, `IssueBannerView.swift` | Thanh chia, trang bắt đầu, thông báo lỗi |
 | `DuoBrowse/UI/Design.swift` | Khoảng cách, kích thước, thời lượng chuyển động, màu hệ thống; chính sách Giảm chuyển động |
 | `DuoBrowse/UI/LoadingProgressPresenter.swift` | Quyết định khi nào hiện đường tiến độ (trễ 0,14 giây, bỏ hẹn giờ cũ) |
-| `DuoBrowseTests/` | Unit test và test cookie WebKit |
+| `DuoBrowseTests/` | Unit test, test lưu trữ và test WebKit (cookie bốn kho, tab, xóa dữ liệu) |
 | `DuoBrowseUITests/` | UI test dùng trang cục bộ, không cần Internet |
 
 App chỉ có **một lớp** xử lý khoảng trống bàn phím: ràng buộc đáy của vùng chứa hai khung, đặt theo khung bàn phím trong thông báo `keyboardWillChangeFrame` (gồm cả thanh Xong/∧/∨ của WebKit) và chạy cùng chuyển động của bàn phím. App không dùng `keyboardLayoutGuide` vì sau khi xoay máy lúc bàn phím đang mở, guide bỏ mất thanh phụ kiện đó và ô nhập sát đáy bị che. Phần SwiftUI bỏ qua safe area để không đẩy nội dung lên lần thứ hai.
@@ -146,16 +170,22 @@ App chỉ có **một lớp** xử lý khoảng trống bàn phím: ràng buộc
   - Đường tiến độ: tải nhanh không hiện, tải chậm hiện, dừng ẩn ngay, hẹn giờ cũ không làm hiện lại.
   - Màn hình hai khung trong app host: VoiceOver tăng/giảm 5%, tên và tỉ lệ sau đổi chỗ, nhóm menu, tên lệnh xóa sau đổi chỗ, khung đang dùng, giải phóng bộ nhớ.
   - UUID khác nhau và ổn định khi khởi tạo lại; thông báo lỗi (không có Thử lại cho POST, không báo lỗi khi người dùng dừng).
-- **Test WebKit**: cookie cùng tên, domain, path ở hai kho thử nghiệm riêng; xóa A thì B còn nguyên; điều hướng, xóa dữ liệu của phiên, Thử lại sau khi tiến trình WebContent dừng. Dữ liệu thử được dọn sau khi chạy.
+  - Tab (`TabCollectionTests`): đóng tab nền/tab đang xem/tab cuối, kết thúc phiên riêng tư, nhớ lựa chọn từng nhóm, đóng tất cả đúng nhóm.
+  - Chính sách URL, dấu trang, lịch sử (`LibraryModelTests`): bí mật ở query, fragment và đường dẫn; JWT; chuẩn hóa; địa chỉ sai không thành tìm kiếm; chống trùng, gộp, tìm không dấu; giới hạn 500, gộp tải lại, nhóm Hôm nay/Hôm qua; chuỗi sự kiện điều hướng tổng hợp (redirect, dừng, lỗi, POST, lỗi HTTP).
+  - Lưu trữ (`ProfileLibraryTests`, thư mục tạm): mặc định tắt, không ghi bù, chỉ bật cho A, chặn callback muộn sau khi tắt/xóa, tắt và xóa tách riêng, mở lại app, hai hồ sơ cùng trang khác tên, tệp thiếu, tệp hỏng không bị ghi đè, tệp phiên bản mới hơn, lỗi ghi rồi thử lại, loại khỏi sao lưu.
+  - Màn hình hai khung: năm nhóm menu (bốn ở tab riêng tư), đổi tab chỉ gắn đúng một web view mỗi khung, nhãn riêng tư, lớp che khi rời app, chuỗi đánh dấu riêng tư không ra tệp hay `UserDefaults` (có chuỗi đối chứng ở tab thường), xóa dữ liệu báo kết quả đúng khung.
+- **Test WebKit**: cookie cùng tên, domain, path ở hai kho thử nghiệm riêng; xóa A thì B còn nguyên; điều hướng, đóng tab giải phóng web view, Thử lại sau khi tiến trình WebContent dừng. `PaneTabsTests`: cùng một cookie ở bốn kho (thường A/B, riêng tư A/B), chung kho trong nhóm riêng tư, đóng tab riêng tư cuối rồi mở lại thì mất cookie cũ; đổi tab không tải lại; callback và hộp thoại của tab nền không lên giao diện; đóng tab khi hộp thoại đang mở trả Hủy đúng một lần; xóa khung A khi có tab thường, riêng tư và đang tải; 20 vòng mở/đổi/đóng tab giải phóng hết phiên và web view. Dữ liệu thử được dọn sau khi chạy.
 - **UI test** (scheme nội bộ `duobrowse-test:`, chờ theo điều kiện, không dùng sleep):
   - `QAUITests`: QA01 giữ trang, bản nháp, lịch sử, vị trí đọc qua 35/65, đổi chỗ, phóng to, chia lại, xoay; QA02 chạm đầu tiên và cử chỉ gần thanh chia; QA03 các mốc 25/35/49/50/51/65/75, chạm hai lần, lưu tỉ lệ khi mở lại app, 20 vòng kéo/đổi chỗ/phóng to/chia lại; QA04 bàn phím; QA05 tiến độ, Dừng, Tải lại, lỗi một bên; QA06 giao diện tối, Giảm chuyển động, chữ lớn.
   - `DuoBrowseUITests`: khởi động, bàn phím ở ô địa chỉ và ô nhập sát đáy, xoay và chuyển nền, địa chỉ bị chặn, `target=_blank`, popup do script mở, `confirm` của JavaScript, xóa dữ liệu khung A sau khi đổi chỗ.
+  - `QA03UITests`: QA03-01 A1/A2/B1 qua đổi tab, 35/65, đổi chỗ, xoay, phóng to; QA03-02 tab nền tải chậm không chiếm tab đang xem, đóng tab nền, tab cuối, hủy đóng tất cả; QA03-04 dấu trang (thêm, trùng, tìm, xóa, mở trong tab mới, địa chỉ sai, hai hồ sơ, mở lại app); QA03-05 lịch sử mặc định tắt, bật riêng A, trang nội bộ không được ghi, mở lại app; QA03-06 tab riêng tư (nhãn khi phóng to, không có thư viện, giữ nhóm khi chuyển sang Thường, ra nền rồi quay lại); QA03-07 xóa dữ liệu A sau khi đổi chỗ, B giữ nguyên. Dấu trang trong UI test dùng địa chỉ giả `https://duobrowse.test/…` (tên miền dành riêng, không có máy chủ thật). Trang thử nghiệm không phải HTTPS nên không bao giờ vào lịch sử; việc ghi lịch sử được kiểm tra bằng sự kiện điều hướng HTTPS tổng hợp trong unit test.
 
 Muốn xem tận mắt các trang thử nghiệm trong bản Debug, thêm đối số `-DuoBrowseUITesting` vào *Product › Scheme › Edit Scheme… › Run › Arguments*. Khi có đối số này, trang bắt đầu hiện thêm “Trang thử nghiệm 1/2” và app dùng nơi lưu cài đặt riêng cho chế độ test. Đi kèm đối số đó còn có (chỉ bản Debug):
 
 | Đối số | Tác dụng |
 | --- | --- |
 | `-DuoBrowseKeepLayout` | Giữ tỉ lệ và thứ tự đã lưu (mặc định chế độ test luôn bắt đầu từ 50/50) |
+| `-DuoBrowseKeepLibrary` | Giữ dấu trang và lịch sử thử nghiệm của lần chạy trước (mặc định chế độ test bắt đầu trống, trong thư mục riêng `Application Support/DuoBrowse-UITesting`) |
 | `-DuoBrowseReduceMotion` | Chạy như khi bật *Giảm chuyển động* |
 | `-DuoBrowseDarkAppearance` | Ép giao diện tối (simulator không phải lúc nào cũng áp dụng giao diện hệ thống cho app) |
 
@@ -175,6 +205,9 @@ Không dùng tài khoản cá nhân hay dữ liệu thật; nếu cần đăng n
 8. Phát một video có `playsinline` trong khung.
 9. Bật VoiceOver và điều chỉnh thanh chia: mỗi lần vuốt đổi 5%, và sau khi đổi chỗ, giá trị đọc ra phải nêu đúng tên khung.
 10. Kéo thanh chia thả gần giữa: phải căn về 50/50 với đúng một rung nhẹ.
+11. Mở hai tab ở A, đọc giữa trang ở tab 1, gõ dở vào một ô nhập; chuyển sang tab 2 rồi về: trang, vị trí đọc và chữ đã gõ còn nguyên.
+12. Mở tab riêng tư ở A, đăng nhập tài khoản thử; mở tab riêng tư thứ hai (vẫn đăng nhập). Vuốt lên vào trình chuyển app: nội dung phải bị che. Đóng cả hai tab riêng tư rồi mở lại: đã đăng xuất. Tab thường A và khung B vẫn đăng nhập như cũ.
+13. Lưu dấu trang một trang HTTPS ở A, bật lịch sử cho A, mở vài trang; thoát hẳn app rồi mở lại: dấu trang và lịch sử còn, tab thì không.
 
 ## 9. Giới hạn đã biết
 
@@ -182,5 +215,9 @@ Không dùng tài khoản cá nhân hay dữ liệu thật; nếu cần đăng n
 - **Video và âm thanh**: video phát ngay trong khung khi trang hỗ trợ `playsinline`; video có tiếng cần người dùng chạm để phát. Không đảm bảo hai luồng âm thanh phát cùng lúc, không phát nền, và không phải website nào cũng tương thích.
 - Chỉ hỗ trợ HTTPS. App không có trình quản lý tải xuống: nội dung không hiển thị được sẽ hiện banner kèm tùy chọn mở bên ngoài.
 - Website cần camera, micro hoặc vị trí sẽ không có các quyền này.
-- Chưa có đồng bộ cloud, nhiều tab trong mỗi khung, hay bản phát hành App Store.
+- **Nhận diện URL nhạy cảm là heuristic**: dựa trên tên tham số (cả tên ghép như `api_token`, `PHPSESSID`, `;jsessionid=` trong đường dẫn), mẫu đường dẫn, JWT và chuỗi ngẫu nhiên dài. Nó không thể nhận ra mọi bí mật — ví dụ mã nằm trong đường dẫn ngắn không theo mẫu nào (`/s/Ab12Cd`), hay tham số có tên vô hại nhưng mang dữ liệu cá nhân. Ngược lại, nó có thể từ chối trang hợp lệ có tham số trùng tên (như `key=`). Vì vậy lịch sử mặc định tắt và chỉ ghi khi bạn bật; dấu trang chỉ lưu khi bạn bấm Lưu.
+- Tab không được khôi phục sau khi thoát hẳn app. Không có ảnh thu nhỏ của tab.
+- Chế độ riêng tư chỉ tách dữ liệu trong app; không ẩn địa chỉ IP, không chặn theo dõi, và không phải chế độ ẩn danh. Ảnh trong trình chuyển app được che bằng lớp phủ khi app rời trạng thái hoạt động; việc hệ thống chụp đúng lớp phủ đã kiểm tra bằng mã, còn hình trong trình chuyển app cần xem tận mắt trên máy.
+- Lịch sử chỉ có thể ghi trang HTTPS thật, nên UI test (dùng trang nội bộ) không tạo được mục lịch sử; danh sách có mục được kiểm tra bằng unit test.
+- Chưa có đồng bộ cloud, tài khoản trong app, trình quản lý tải xuống hay bản phát hành App Store.
 - Các kết quả kiểm thử tự động chạy trên simulator. Chưa đo bộ nhớ, độ mượt hay chạy trên iPhone thật trong project này.

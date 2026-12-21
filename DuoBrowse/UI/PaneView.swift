@@ -8,14 +8,19 @@ protocol PaneViewDelegate: AnyObject {
     func paneViewDidBeginEditing(_ pane: PaneView)
     func paneViewMenuElements(_ pane: PaneView) -> [UIMenuElement]
     func paneViewRequestsRestoreSplit(_ pane: PaneView)
+    func paneViewRequestsTabList(_ pane: PaneView)
 }
 
-/// Container lâu dài của một phiên: thanh công cụ, web view, trang bắt đầu và thông báo.
+/// Container lâu dài của một khung (A hoặc B): thanh công cụ, web view của tab đang hiển thị,
+/// trang bắt đầu và thông báo.
 ///
-/// Container chỉ đổi khung khi kéo, xoay, đổi chỗ hay phóng to; web view bên trong luôn là
-/// web view của đúng phiên này và không bao giờ bị tạo lại hay tải lại vì bố cục.
+/// Container chỉ đổi khung khi kéo, xoay, đổi chỗ hay phóng to. Đổi tab chỉ gỡ web view cũ và gắn
+/// web view của tab mới; không web view nào bị tạo lại hay tải lại vì bố cục hay vì đổi tab.
+/// Web view của tab nền nằm ngoài cây giao diện nên không nhận chạm, focus hay VoiceOver.
 final class PaneView: UIView {
-    let session: BrowserSession
+    let paneID: SessionID
+    /// Tab đang hiển thị. Nút bấm luôn tra tab này đúng lúc thao tác, không giữ tab cũ.
+    private(set) var session: BrowserSession
     weak var delegate: (any PaneViewDelegate)?
     let header: PaneHeaderView
 
@@ -24,17 +29,19 @@ final class PaneView: UIView {
     private let banner: IssueBannerView
     private weak var hostedWebView: WKWebView?
     private var presentation: PanePresentation = .full
+    private(set) var isLocked = false
 
-    init(session: BrowserSession, shortcuts: [StartPageView.Shortcut]) {
+    init(paneID: SessionID, session: BrowserSession, shortcuts: [StartPageView.Shortcut]) {
+        self.paneID = paneID
         self.session = session
-        header = PaneHeaderView(sessionID: session.id)
-        startPage = StartPageView(sessionID: session.id, shortcuts: shortcuts)
-        banner = IssueBannerView(sessionID: session.id)
+        header = PaneHeaderView(sessionID: paneID)
+        startPage = StartPageView(sessionID: paneID, shortcuts: shortcuts)
+        banner = IssueBannerView(sessionID: paneID)
         super.init(frame: .zero)
 
         backgroundColor = Design.Palette.contentBackground
         clipsToBounds = true
-        accessibilityIdentifier = "pane.\(session.id.rawValue)"
+        accessibilityIdentifier = "pane.\(paneID.rawValue)"
         shouldGroupAccessibilityChildren = true
 
         contentView.clipsToBounds = true
@@ -56,6 +63,7 @@ final class PaneView: UIView {
 
         wireCallbacks()
         host(session.webView)
+        startPage.setPrivate(session.isPrivate)
         render()
     }
 
@@ -128,25 +136,57 @@ final class PaneView: UIView {
         isHidden = presentation == .hidden
     }
 
-    /// Gắn web view hiện tại của phiên (lúc tạo hoặc sau khi xóa dữ liệu).
-    func host(_ webView: WKWebView?) {
+    /// Hiển thị một tab khác của khung: kết thúc sửa địa chỉ (bản nháp ở lại trong tab cũ), hủy hẹn giờ
+    /// tiến độ cũ, gỡ web view cũ, gắn web view mới rồi vẽ lại thanh công cụ, thông báo và trang bắt đầu
+    /// cùng một lượt. Không tải hay tải lại gì.
+    func display(_ next: BrowserSession) {
+        guard next !== session || hostedWebView !== next.webView else {
+            render()
+            return
+        }
+        if let responder = UIResponder.currentFirstResponder() as? UIView, responder.isDescendant(of: self) {
+            // Con trỏ trong trang hoặc ô địa chỉ của tab cũ không được ở lại trong web view sắp bị gỡ.
+            responder.resignFirstResponder()
+        }
+        header.prepareForTabSwitch()
+        session = next
+        host(next.webView)
+        startPage.setPrivate(next.isPrivate)
+        render()
+    }
+
+    /// Khóa khung trong lúc xóa dữ liệu: gỡ web view, vô hiệu mọi lệnh.
+    func setLocked(_ locked: Bool) {
+        guard locked != isLocked else { return }
+        isLocked = locked
+        if locked { host(nil) }
+        header.setLocked(locked)
+        render()
+    }
+
+    /// Gắn web view của tab đang hiển thị; web view cũ (nếu khác) được gỡ khỏi cây giao diện.
+    private func host(_ webView: WKWebView?) {
         if let hostedWebView, hostedWebView !== webView {
             hostedWebView.removeFromSuperview()
         }
-        guard let webView, webView.superview !== contentView else { return }
-        webView.frame = contentView.bounds
-        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        contentView.insertSubview(webView, at: 0)
+        hostedWebView = nil
+        guard let webView else { return }
+        if webView.superview !== contentView {
+            webView.frame = contentView.bounds
+            webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            contentView.insertSubview(webView, at: 0)
+        }
         hostedWebView = webView
     }
 
     func render() {
         let state = session.state
         header.render(state)
-        startPage.isHidden = !state.showsStartPage
-        startPage.setEnabled(!state.isClearingData)
-        hostedWebView?.isHidden = state.showsStartPage
-        if let issue = state.issue {
+        let showsStartPage = state.showsStartPage || isLocked
+        startPage.isHidden = !showsStartPage
+        startPage.setEnabled(!isLocked)
+        hostedWebView?.isHidden = showsStartPage
+        if let issue = state.issue, !isLocked {
             banner.configure(with: issue)
             banner.isHidden = false
         } else {
@@ -154,32 +194,41 @@ final class PaneView: UIView {
         }
     }
 
+    /// Tab đang hiển thị, nếu khung không bị khóa. Mọi nút bấm tra tab tại thời điểm bấm.
+    private var commandTarget: BrowserSession? {
+        isLocked || session.isClosed ? nil : session
+    }
+
     private func wireCallbacks() {
-        let session = session
-        header.onBack = { [weak session] in session?.goBack() }
-        header.onReloadOrStop = { [weak session] in session?.reloadOrStop() }
+        header.onBack = { [weak self] in self?.commandTarget?.goBack() }
+        header.onReloadOrStop = { [weak self] in self?.commandTarget?.reloadOrStop() }
         header.onRestore = { [weak self] in
             guard let self else { return }
             delegate?.paneViewRequestsRestoreSplit(self)
         }
-        header.onSubmit = { [weak session] text in
-            guard let session else { return false }
+        header.onShowTabs = { [weak self] in
+            guard let self, !isLocked else { return }
+            delegate?.paneViewRequestsTabList(self)
+        }
+        header.onSubmit = { [weak self] text in
+            guard let session = self?.commandTarget else { return false }
             return session.submitAddress(text).destination != nil
         }
-        header.onBeginEditing = { [weak self, weak session] in
-            if let self { delegate?.paneViewDidBeginEditing(self) }
-            if let draft = session?.addressDraft { return (draft, true) }
-            return (session?.state.url?.absoluteString ?? "", false)
+        header.onBeginEditing = { [weak self] in
+            guard let self else { return ("", false) }
+            delegate?.paneViewDidBeginEditing(self)
+            if let draft = session.addressDraft { return (draft, true) }
+            return (session.state.url?.absoluteString ?? "", false)
         }
-        header.onDraftChange = { [weak session] draft in session?.addressDraft = draft }
-        header.onCancelEditing = { [weak session] in session?.addressDraft = nil }
+        header.onDraftChange = { [weak self] draft in self?.commandTarget?.addressDraft = draft }
+        header.onCancelEditing = { [weak self] in self?.commandTarget?.addressDraft = nil }
         header.menuProvider = { [weak self] in
-            guard let self else { return [] }
+            guard let self, !isLocked else { return [] }
             return delegate?.paneViewMenuElements(self) ?? []
         }
 
-        startPage.onOpen = { [weak session] url in session?.open(url) }
-        banner.onAction = { [weak session] in session?.performIssueAction() }
-        banner.onClose = { [weak session] in session?.dismissIssue() }
+        startPage.onOpen = { [weak self] url in self?.commandTarget?.open(url) }
+        banner.onAction = { [weak self] in self?.commandTarget?.performIssueAction() }
+        banner.onClose = { [weak self] in self?.commandTarget?.dismissIssue() }
     }
 }

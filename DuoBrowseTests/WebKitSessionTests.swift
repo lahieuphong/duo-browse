@@ -86,10 +86,11 @@ final class WebKitSessionTests: XCTestCase {
     }
 
     @MainActor
-    func testFactorySetsProfileStoreBeforeCreatingWebView() {
+    func testFactorySetsTheGivenStoreBeforeCreatingWebView() {
         let id = UUID()
         removeStoresAfterTest(id)
-        let webView = WebViewFactory(profileID: id, servesTestPages: false).makeWebView(for: .b)
+        let factory = WebViewFactory(servesTestPages: false)
+        let webView = factory.makeWebView(for: .b, dataStore: WKWebsiteDataStore(forIdentifier: id))
         let configuration = webView.configuration
         XCTAssertEqual(configuration.websiteDataStore.identifier, id)
         XCTAssertTrue(configuration.websiteDataStore.isPersistent)
@@ -98,6 +99,13 @@ final class WebKitSessionTests: XCTestCase {
         XCTAssertFalse(configuration.preferences.javaScriptCanOpenWindowsAutomatically)
         XCTAssertNil(configuration.urlSchemeHandler(forURLScheme: TestPages.scheme))
         XCTAssertEqual(webView.accessibilityIdentifier, "webView.B")
+
+        // Tab riêng tư: kho tạm được truyền vào trước khi tạo web view, không ghi đĩa.
+        let privateStore = WKWebsiteDataStore.nonPersistent()
+        let privateWebView = factory.makeWebView(for: .a, dataStore: privateStore)
+        XCTAssertTrue(privateWebView.configuration.websiteDataStore === privateStore)
+        XCTAssertFalse(privateWebView.configuration.websiteDataStore.isPersistent)
+        XCTAssertEqual(privateWebView.accessibilityIdentifier, "webView.A")
     }
 
     // MARK: Phiên duyệt với trang cục bộ (không cần Internet)
@@ -108,8 +116,8 @@ final class WebKitSessionTests: XCTestCase {
         removeStoresAfterTest(profile)
         var classifier = AddressClassifier()
         classifier.internalSchemes = [TestPages.scheme]
-        let session = BrowserSession(id: id, classifier: classifier,
-                                     factory: WebViewFactory(profileID: profile, servesTestPages: true))
+        let session = BrowserSession(id: id, classifier: classifier, factory: WebViewFactory(servesTestPages: true),
+                                     dataStore: WKWebsiteDataStore(forIdentifier: profile))
         attachToWindow(session.webView)
         return session
     }
@@ -128,7 +136,7 @@ final class WebKitSessionTests: XCTestCase {
     }
 
     @MainActor
-    func testSessionTracksNavigationHistoryAndClearsItWithData() async {
+    func testSessionTracksBackForwardAndCloseReleasesItsWebView() async {
         let session = makeTestSession()
         XCTAssertTrue(session.state.showsStartPage)
 
@@ -145,15 +153,20 @@ final class WebKitSessionTests: XCTestCase {
         session.goBack()
         await waitUntil("quay lại trang 1") { session.state.url == TestPages.first && session.state.canGoForward }
 
-        let oldWebView = session.webView
-        await session.clearWebsiteData()
-        XCTAssertNotNil(session.webView)
-        XCTAssertFalse(session.webView === oldWebView, "Web view phải được tạo lại sau khi xóa dữ liệu")
-        XCTAssertTrue(session.state.showsStartPage)
-        XCTAssertFalse(session.state.canGoBack)
-        XCTAssertFalse(session.state.canGoForward)
-        XCTAssertNil(session.state.url)
-        XCTAssertFalse(session.state.isClearingData)
+        weak let oldWebView = session.webView
+        session.addressDraft = "bản nháp"
+        session.close()
+        XCTAssertTrue(session.isClosed)
+        XCTAssertNil(session.webView)
+        XCTAssertNil(session.addressDraft)
+        XCTAssertNil(oldWebView?.navigationDelegate)
+        XCTAssertNil(oldWebView?.superview)
+        // Lệnh sau khi đóng không làm gì (không tải lại).
+        session.open(TestPages.second)
+        session.reloadOrStop()
+        session.goForward()
+        XCTAssertNil(session.webView)
+        await waitUntil("giải phóng web view của tab đã đóng") { oldWebView == nil }
     }
 
     @MainActor

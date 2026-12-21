@@ -12,12 +12,14 @@ struct BrowserScreen {
 
     /// Mở app ở chế độ kiểm thử. `keepLayout`: giữ tỉ lệ đã lưu từ lần chạy trước (kiểm tra mở lại app).
     static func launch(
-        keepLayout: Bool = false, reduceMotion: Bool = false, dark: Bool = false, extraArguments: [String] = []
+        keepLayout: Bool = false, keepLibrary: Bool = false, reduceMotion: Bool = false, dark: Bool = false,
+        extraArguments: [String] = []
     ) -> BrowserScreen {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchArguments += ["-DuoBrowseUITesting"]
         if keepLayout { app.launchArguments.append("-DuoBrowseKeepLayout") }
+        if keepLibrary { app.launchArguments.append("-DuoBrowseKeepLibrary") }
         if reduceMotion { app.launchArguments.append("-DuoBrowseReduceMotion") }
         if dark { app.launchArguments.append("-DuoBrowseDarkAppearance") }
         app.launchArguments += extraArguments
@@ -185,6 +187,118 @@ struct BrowserScreen {
         return BrowserScreen.launch(keepLayout: true)
     }
 
+    /// Mở lại app, giữ tỉ lệ cùng dấu trang và lịch sử của lần chạy trước.
+    func relaunchKeepingLibrary() -> BrowserScreen {
+        app.terminate()
+        return BrowserScreen.launch(keepLayout: true, keepLibrary: true)
+    }
+
+    // MARK: Tab
+
+    func tabsButton(_ pane: String) -> XCUIElement { button("tabs.\(pane)") }
+    func tabList(_ pane: String) -> XCUIElement { app.tables["tabList.\(pane)"] }
+    func tabRow(_ pane: String, _ index: Int) -> XCUIElement { app.cells["tab.row.\(pane).\(index)"] }
+    func tabRows(_ pane: String) -> XCUIElementQuery {
+        app.cells.matching(NSPredicate(format: "identifier BEGINSWITH %@", "tab.row.\(pane)."))
+    }
+    func privateIndicator(_ pane: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "private.\(pane)").firstMatch
+    }
+
+    /// Số tab của nhóm đang xem, đọc từ giá trị trợ năng của nút Các tab, ví dụ “2 tab thường”.
+    func tabCountValue(_ pane: String) -> String? { tabsButton(pane).value as? String }
+
+    func openTabList(_ pane: String, file: StaticString = #filePath, line: UInt = #line) {
+        if tabsButton(pane).exists, tabsButton(pane).isHittable {
+            tabsButton(pane).tap()
+        } else {
+            menu(pane, choose: "Các tab", file: file, line: line)
+        }
+        XCTAssertTrue(tabList(pane).waitForExistence(timeout: 5), "Danh sách tab chưa mở", file: file, line: line)
+    }
+
+    func closeTabList(_ pane: String) {
+        button("tabs.done.\(pane)").tap()
+        waitUntil("danh sách tab chưa đóng") { !tabList(pane).exists }
+    }
+
+    /// Nút chọn nhóm nằm trong đầu bảng; XCUITest thấy từng đoạn là một nút theo tiêu đề
+    /// “Thường (n)” / “Riêng tư (n)”, không thấy định danh của cả bộ chọn.
+    func selectTabGroup(_ pane: String, private isPrivate: Bool) {
+        let title = isPrivate ? "Riêng tư" : "Thường"
+        tabList(pane).buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch.tap()
+    }
+
+    /// Mở tab mới (danh sách tự đóng) và chờ trang bắt đầu của tab đó.
+    func newTab(_ pane: String, private isPrivate: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
+        openTabList(pane, file: file, line: line)
+        if isPrivate {
+            selectTabGroup(pane, private: true)
+            let first = button("tabs.newPrivate.\(pane)")
+            if first.waitForExistence(timeout: 2) {
+                first.tap()
+            } else {
+                button("tabs.new.\(pane)").tap()
+            }
+        } else {
+            selectTabGroup(pane, private: false)
+            button("tabs.new.\(pane)").tap()
+        }
+        waitUntil("danh sách tab chưa đóng sau khi mở tab mới", file: file, line: line) { !tabList(pane).exists }
+        XCTAssertTrue(button("shortcut.test1.\(pane)").waitForExistence(timeout: 5), "Tab mới phải ở trang bắt đầu",
+                      file: file, line: line)
+    }
+
+    func selectTab(_ pane: String, _ index: Int, file: StaticString = #filePath, line: UInt = #line) {
+        openTabList(pane, file: file, line: line)
+        let row = tabRow(pane, index)
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "Thiếu tab \(index)", file: file, line: line)
+        row.tap()
+        waitUntil("danh sách tab chưa đóng", file: file, line: line) { !tabList(pane).exists }
+    }
+
+    // MARK: Dấu trang và lịch sử
+
+    /// Thêm dấu trang qua màn hình sửa: gõ tên và địa chỉ rồi bấm Lưu.
+    func addBookmark(
+        _ pane: String, title: String, url: String, expectSaved: Bool = true,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        menu(pane, choose: "Thêm dấu trang", file: file, line: line)
+        let titleField = app.textFields["bookmark.title"]
+        XCTAssertTrue(titleField.waitForExistence(timeout: 5), file: file, line: line)
+        titleField.tap()
+        titleField.clearAndType(title)
+        let urlField = app.textFields["bookmark.url"]
+        urlField.tap()
+        urlField.clearAndType(url)
+        button("bookmark.save").tap()
+        if expectSaved {
+            waitUntil("màn hình sửa dấu trang chưa đóng", file: file, line: line) { !titleField.exists }
+        }
+    }
+
+    func bookmarkRows(_ pane: String) -> XCUIElementQuery {
+        app.cells.matching(NSPredicate(format: "identifier BEGINSWITH %@", "bookmark.row.\(pane)."))
+    }
+
+    func openBookmarks(_ pane: String, file: StaticString = #filePath, line: UInt = #line) {
+        menu(pane, choose: "Dấu trang", file: file, line: line)
+        XCTAssertTrue(app.tables["bookmarks.\(pane)"].waitForExistence(timeout: 5), file: file, line: line)
+    }
+
+    func openHistory(_ pane: String, file: StaticString = #filePath, line: UInt = #line) {
+        menu(pane, choose: "Lịch sử", file: file, line: line)
+        XCTAssertTrue(app.tables["history.\(pane)"].waitForExistence(timeout: 5), file: file, line: line)
+    }
+
+    /// Đóng màn hình đang trình bày bằng nút Xong có định danh cho trước.
+    func dismissSheet(doneButton identifier: String) {
+        let done = button(identifier)
+        done.tap()
+        waitUntil("màn hình chưa đóng") { !done.exists }
+    }
+
     // MARK: Thanh chia và tỉ lệ
 
     var isVertical: Bool { app.windows.firstMatch.frame.height > app.windows.firstMatch.frame.width }
@@ -273,7 +387,10 @@ struct BrowserScreen {
         return a / (a + b)
     }
 
-    func isAOnTop() -> Bool { webView("A").frame.minY < webView("B").frame.minY }
+    /// So khung chứ không so web view: tab ở trang bắt đầu chưa có web view.
+    func isAOnTop() -> Bool {
+        app.otherElements["pane.A"].frame.minY < app.otherElements["pane.B"].frame.minY
+    }
 }
 
 extension XCUIElement {

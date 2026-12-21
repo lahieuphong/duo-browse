@@ -1,10 +1,11 @@
 import UIKit
 import WebKit
 
-/// Màn hình hai khung. Sở hữu đúng hai phiên A và B cùng hai container lâu dài.
+/// Màn hình hai khung. Sở hữu đúng hai khung A và B (mỗi khung một `PaneTabs` với các tab của nó)
+/// cùng hai container lâu dài.
 ///
-/// Kéo, xoay, đổi chỗ hay phóng to chỉ đổi frame của container (qua `SplitLayoutEngine`);
-/// không tạo lại web view, không gọi load/reload từ bố cục.
+/// Kéo, xoay, đổi chỗ, phóng to, đổi tab hay mở danh sách tab chỉ đổi frame hoặc đổi web view
+/// được gắn; không tạo lại web view, không gọi load/reload.
 /// Bàn phím được xử lý ở đúng một nơi: ràng buộc đáy của vùng chứa, đặt theo khung bàn phím
 /// (gồm cả thanh phụ kiện biểu mẫu của WebKit) trong thông báo bàn phím. Bố cục tránh bàn phím
 /// do engine tính riêng, tách khỏi tỉ lệ người dùng đã chọn và không bao giờ được lưu.
@@ -26,7 +27,9 @@ final class SplitBrowserViewController: UIViewController {
     }
 
     private let settings: SettingsStore
-    private let sessions: [SessionID: BrowserSession]
+    private let tabs: [SessionID: PaneTabs]
+    private let libraries: [SessionID: ProfileLibrary]
+    private let classifier: AddressClassifier
     private let shortcuts: [StartPageView.Shortcut]
     private let forcesDarkAppearance: Bool
     private var screenState: SplitScreenState
@@ -49,19 +52,27 @@ final class SplitBrowserViewController: UIViewController {
     /// Khung bàn phím gần nhất (tọa độ màn hình) theo `keyboardFrameEndUserInfoKey`.
     private var keyboardFrameInScreen: CGRect?
     private let haptics = UIImpactFeedbackGenerator(style: .light)
+    /// Lớp che nội dung riêng tư khi app rời trạng thái hoạt động (ảnh trong trình chuyển app).
+    private var privacyCover: UIView?
 
     init(environment: AppEnvironment) {
         let settings = SettingsStore(defaults: environment.defaults)
         let profiles = settings.profileIDs()
         let classifier = environment.addressClassifier
-        var sessions: [SessionID: BrowserSession] = [:]
+        let factory = WebViewFactory(servesTestPages: environment.servesTestPages)
+        var tabs: [SessionID: PaneTabs] = [:]
+        var libraries: [SessionID: ProfileLibrary] = [:]
         for id in SessionID.allCases {
-            let factory = WebViewFactory(profileID: profiles[id], servesTestPages: environment.servesTestPages)
-            sessions[id] = BrowserSession(id: id, classifier: classifier, factory: factory)
+            let library = ProfileLibrary(profileID: profiles[id], rootDirectory: environment.libraryDirectory)
+            libraries[id] = library
+            tabs[id] = PaneTabs(pane: id, profileID: profiles[id], library: library, classifier: classifier,
+                                factory: factory)
         }
         let saved = settings.loadLayout()
         self.settings = settings
-        self.sessions = sessions
+        self.tabs = tabs
+        self.libraries = libraries
+        self.classifier = classifier
         self.shortcuts = StartPageView.shortcuts(includingTestPages: environment.servesTestPages)
         self.forcesDarkAppearance = environment.forcesDarkAppearance
         self.screenState = SplitScreenState(
@@ -96,12 +107,13 @@ final class SplitBrowserViewController: UIViewController {
         ])
 
         for id in SessionID.allCases {
-            guard let session = sessions[id] else { continue }
-            let pane = PaneView(session: session, shortcuts: shortcuts)
+            guard let paneTabs = tabs[id] else { continue }
+            let pane = PaneView(paneID: id, session: paneTabs.current, shortcuts: shortcuts)
             pane.delegate = self
-            session.delegate = self
+            paneTabs.delegate = self
             containerView.addSubview(pane)
             panes[id] = pane
+            updateTabIndicators(for: id)
         }
         // Thanh chia nằm trên cùng để vùng chạm quanh tay nắm được ưu tiên.
         containerView.addSubview(dividerView)
@@ -120,6 +132,15 @@ final class SplitBrowserViewController: UIViewController {
                            name: UIResponder.keyboardWillHideNotification, object: nil)
         center.addObserver(self, selector: #selector(appWillResignActive),
                            name: UIApplication.willResignActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(appDidBecomeActive),
+                           name: UIApplication.didBecomeActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(tabsDidChange(_:)), name: PaneTabs.didChangeNotification, object: nil)
+        center.addObserver(self, selector: #selector(libraryDidChange(_:)),
+                           name: ProfileLibrary.didChangeNotification, object: nil)
+        // Đọc dấu trang và lịch sử ngoài main thread; trước khi đọc xong, không ghi gì.
+        Task { [libraries] in
+            for id in SessionID.allCases { await libraries[id]?.load() }
+        }
 
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
             self.containerView.setNeedsLayout()
@@ -336,6 +357,31 @@ final class SplitBrowserViewController: UIViewController {
     @objc private func appWillResignActive() {
         // Chuyển nền hoặc mất focus giữa lúc kéo: hủy cử chỉ, dọn nhãn tỉ lệ.
         dividerView.cancelActivePan()
+        showPrivacyCoverIfNeeded()
+    }
+
+    @objc private func appDidBecomeActive() {
+        privacyCover?.removeFromSuperview()
+        privacyCover = nil
+    }
+
+    /// Có tab riêng tư ở bất kỳ khung nào: che toàn bộ cửa sổ (kể cả danh sách tab và ô địa chỉ đang mở)
+    /// trước khi hệ thống chụp ảnh cho trình chuyển app.
+    private func showPrivacyCoverIfNeeded() {
+        guard privacyCover == nil, tabs.values.contains(where: \.hasPrivateSession), let window = view.window
+        else { return }
+        let cover = PrivacyCoverView(frame: window.bounds)
+        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        window.addSubview(cover)
+        cover.layoutIfNeeded()
+        privacyCover = cover
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        // Chỉ giải phóng phần phụ; không đóng tab nào, nhất là tab đang gõ. WebKit tự thu hồi tiến trình
+        // của tab nền khi cần, và tab bị dừng sẽ báo Thử lại ngay trong tab đó.
+        tabs.values.forEach { $0.releaseAuxiliaryResources() }
     }
 
     // MARK: Lệnh bố cục
@@ -372,8 +418,10 @@ final class SplitBrowserViewController: UIViewController {
     // MARK: Bàn phím
 
     /// Phần đáy màn hình bị bàn phím (kể cả thanh phụ kiện) che, theo tọa độ của view gốc.
-    private var keyboardOverlap: CGFloat {
-        guard let frame = keyboardFrameInScreen, let window = view.window else { return 0 }
+    private var keyboardOverlap: CGFloat { overlap(ofKeyboardFrame: keyboardFrameInScreen) }
+
+    private func overlap(ofKeyboardFrame frame: CGRect?) -> CGFloat {
+        guard let frame, let window = view.window else { return 0 }
         let local = view.convert(frame, from: window.screen.coordinateSpace)
         // Khung cũ của hướng màn hình trước, hoặc bàn phím đã trượt khỏi màn hình: không che gì.
         guard local.intersects(view.bounds), local.maxY >= view.bounds.maxY - 1 else { return 0 }
@@ -391,6 +439,9 @@ final class SplitBrowserViewController: UIViewController {
     @objc private func keyboardWillChangeFrame(_ notification: Notification) {
         guard let info = notification.userInfo,
               let frame = info[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        // Bàn phím của một màn hình đang trình bày (ví dụ ô tìm dấu trang): màn hình đó tự tránh bàn phím,
+        // vùng chứa hai khung không bù thêm lần nữa. Bàn phím ẩn đi thì luôn được ghi nhận.
+        if keyboardBelongsToPresentedScreen, overlap(ofKeyboardFrame: frame) > 0 { return }
         keyboardFrameInScreen = frame
         if keyboardOverlap > 0 {
             keyboardHideIsPending = false
@@ -411,12 +462,19 @@ final class SplitBrowserViewController: UIViewController {
         }
     }
 
+    /// Có màn hình đang trình bày và con trỏ nhập không nằm trong hai khung.
+    private var keyboardBelongsToPresentedScreen: Bool {
+        presentedViewController != nil && focusedField() == nil
+    }
+
     @objc private func keyboardWillShow(_ notification: Notification) {
+        guard !keyboardBelongsToPresentedScreen else { return }
         keyboardHideIsPending = false
         updateKeyboardContext(isVisible: true, animated: false)
     }
 
     @objc private func keyboardDidShow(_ notification: Notification) {
+        guard !keyboardBelongsToPresentedScreen else { return }
         keyboardHideIsPending = false
         // Xác nhận lại trường đang nhập (ví dụ vừa chuyển từ ô nhập A sang ô nhập B).
         updateKeyboardContext(isVisible: true, animated: true)
@@ -463,10 +521,99 @@ final class SplitBrowserViewController: UIViewController {
         return nil
     }
 
+    // MARK: Tab và chỉ báo
+
+    /// Tab đã ghim lúc mở menu/hộp thoại, chỉ khi nó vẫn là tab đang hiển thị của đúng khung đó.
+    private func pinnedSession(_ id: SessionID, _ tabID: TabID) -> BrowserSession? {
+        guard let paneTabs = tabs[id], !paneTabs.isClearingData, let session = paneTabs.session(for: tabID),
+              session === paneTabs.current, !session.isClosed
+        else { return nil }
+        return session
+    }
+
+    private func updateTabIndicators(for id: SessionID) {
+        guard let paneTabs = tabs[id], let header = panes[id]?.header else { return }
+        let group = paneTabs.currentGroup
+        header.setTabs(count: paneTabs.count(in: group), isPrivate: group == .private)
+        updateBookmarkIndicator(for: id)
+    }
+
+    private func updateBookmarkIndicator(for id: SessionID) {
+        guard let session = tabs[id]?.current, let library = libraries[id] else { return }
+        let bookmarked = !session.isPrivate && library.bookmarks.bookmark(for: session.state.url) != nil
+        panes[id]?.header.setBookmarked(bookmarked)
+    }
+
+    @objc private func tabsDidChange(_ notification: Notification) {
+        guard let paneTabs = notification.object as? PaneTabs, tabs[paneTabs.pane] === paneTabs else { return }
+        updateTabIndicators(for: paneTabs.pane)
+    }
+
+    @objc private func libraryDidChange(_ notification: Notification) {
+        guard let library = notification.object as? ProfileLibrary,
+              let id = SessionID.allCases.first(where: { libraries[$0] === library })
+        else { return }
+        updateBookmarkIndicator(for: id)
+    }
+
+    // MARK: Màn hình phụ
+
+    private func presentSheet(_ root: UIViewController, showsToolbar: Bool = false, from source: UIView?) {
+        guard presentedViewController == nil, view.window != nil else { return }
+        // Kết thúc nhập trong hai khung (bản nháp vẫn được giữ) để chỉ còn một lớp tránh bàn phím.
+        view.endEditing(true)
+        let navigation = UINavigationController(rootViewController: root)
+        navigation.isToolbarHidden = !showsToolbar
+        navigation.modalPresentationStyle = .pageSheet
+        if let sheet = navigation.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+        }
+        navigation.popoverPresentationController?.sourceView = source
+        present(navigation, animated: true)
+    }
+
+    private func presentTabList(for id: SessionID) {
+        guard let paneTabs = tabs[id], !paneTabs.isClearingData else { return }
+        setActive(id)
+        presentSheet(TabListViewController(tabs: paneTabs), showsToolbar: true, from: panes[id]?.header.tabsButton)
+    }
+
+    private func presentBookmarks(for id: SessionID, tabID: TabID) {
+        guard let session = pinnedSession(id, tabID), !session.isPrivate, let library = libraries[id] else { return }
+        let list = BookmarkListViewController(pane: id, library: library, classifier: classifier, navigator: self)
+        presentSheet(list, from: panes[id]?.header.moreButton)
+    }
+
+    private func presentHistory(for id: SessionID, tabID: TabID) {
+        guard let session = pinnedSession(id, tabID), !session.isPrivate, let library = libraries[id] else { return }
+        presentSheet(HistoryListViewController(pane: id, library: library, navigator: self), showsToolbar: true,
+                     from: panes[id]?.header.moreButton)
+    }
+
+    /// Thêm hoặc sửa dấu trang cho trang của tab thường đang xem. Trang không lưu được (không phải
+    /// HTTPS, trang nội bộ, có dấu hiệu chứa mã đăng nhập) thì không điền sẵn cả địa chỉ lẫn tiêu đề.
+    private func presentBookmarkEditor(for id: SessionID, tabID: TabID) {
+        guard let session = pinnedSession(id, tabID), !session.isPrivate, let library = libraries[id] else { return }
+        let url = session.state.showsStartPage ? nil : session.state.url
+        let storable = url.flatMap { URLSafetyPolicy.isStorable($0) ? $0 : nil }
+        let existing = library.bookmarks.bookmark(for: storable)
+        let editor = BookmarkEditorViewController(
+            pane: id, library: library, classifier: classifier, editing: existing,
+            suggestedTitle: existing?.title ?? storable.flatMap { _ in URLSafetyPolicy.cleanedTitle(session.state.title) },
+            suggestedURL: existing?.url ?? storable,
+            note: url != nil && storable == nil ? "Trang đang xem không lưu được nên không được điền sẵn." : nil
+        )
+        presentSheet(editor, from: panes[id]?.header.moreButton)
+    }
+
     // MARK: Menu Thêm
 
     private func menuElements(for id: SessionID) -> [UIMenuElement] {
-        guard let session = sessions[id], let pane = panes[id] else { return [] }
+        guard let paneTabs = tabs[id], let pane = panes[id], let library = libraries[id], !paneTabs.isClearingData
+        else { return [] }
+        let session = paneTabs.current
+        let tabID = session.tabID
         let state = session.state
         let arrangement = screenState.arrangement
         let isMaximized = arrangement.maximized == id
@@ -479,12 +626,37 @@ final class SplitBrowserViewController: UIViewController {
             navigation.append(UIAction(
                 title: "Quay lại", image: UIImage(systemName: "chevron.backward"),
                 attributes: state.canGoBack ? [] : .disabled
-            ) { [weak session] _ in session?.goBack() })
+            ) { [weak self] _ in self?.pinnedSession(id, tabID)?.goBack() })
         }
         navigation.append(UIAction(
             title: "Tiến", image: UIImage(systemName: "chevron.forward"),
             attributes: state.canGoForward ? [] : .disabled
-        ) { [weak session] _ in session?.goForward() })
+        ) { [weak self] _ in self?.pinnedSession(id, tabID)?.goForward() })
+        if pane.header.collapsesTabsButton {
+            let count = paneTabs.count(in: paneTabs.currentGroup)
+            navigation.append(UIAction(
+                title: "Các tab (\(count))", image: UIImage(systemName: "square.on.square")
+            ) { [weak self] _ in self?.presentTabList(for: id) })
+        }
+
+        var groups = [UIMenu(options: .displayInline, children: navigation)]
+
+        if !session.isPrivate {
+            // Tab riêng tư không tạo/sửa dấu trang và không hiện thư viện của hồ sơ thường.
+            let isBookmarked = library.bookmarks.bookmark(for: state.url) != nil
+            let bookmark = UIAction(
+                title: isBookmarked ? "Sửa dấu trang" : "Thêm dấu trang",
+                image: UIImage(systemName: isBookmarked ? "star.fill" : "star"),
+                attributes: library.bookmarksHealth.allowsWriting ? [] : .disabled
+            ) { [weak self] _ in self?.presentBookmarkEditor(for: id, tabID: tabID) }
+            let bookmarks = UIAction(title: "Dấu trang", image: UIImage(systemName: "book")) { [weak self] _ in
+                self?.presentBookmarks(for: id, tabID: tabID)
+            }
+            let history = UIAction(title: "Lịch sử", image: UIImage(systemName: "clock")) { [weak self] _ in
+                self?.presentHistory(for: id, tabID: tabID)
+            }
+            groups.append(UIMenu(options: .displayInline, children: [bookmark, bookmarks, history]))
+        }
 
         let maximize = UIAction(
             title: isMaximized ? "Chia lại" : "Phóng to",
@@ -499,109 +671,250 @@ final class SplitBrowserViewController: UIViewController {
             title: "Chia đều", image: UIImage(systemName: "equal.square"),
             attributes: isBalanced ? .disabled : []
         ) { [weak self] _ in self?.equalize() }
+        groups.append(UIMenu(options: .displayInline, children: [maximize, swap, equalize]))
 
         let externalURL = state.externalURL
         let share = UIAction(
             title: "Chia sẻ", image: UIImage(systemName: "square.and.arrow.up"),
             attributes: externalURL == nil ? .disabled : []
         ) { [weak self] _ in
-            if let externalURL { self?.share(externalURL, from: id) }
+            if let externalURL { self?.share(externalURL, from: id, tabID: tabID) }
         }
         let openExternally = UIAction(
             title: "Mở liên kết bên ngoài",
-            subtitle: "Phiên đăng nhập bên ngoài có thể khác khung \(id.label)",
+            subtitle: session.isPrivate
+                ? "Liên kết sẽ rời chế độ riêng tư"
+                : "Phiên đăng nhập bên ngoài có thể khác khung \(id.label)",
             image: UIImage(systemName: "safari"),
             attributes: externalURL == nil ? .disabled : []
         ) { [weak self] _ in
-            if let externalURL { self?.openExternally(externalURL) }
+            if let externalURL { self?.openExternally(externalURL, from: id, tabID: tabID) }
         }
+        groups.append(UIMenu(options: .displayInline, children: [share, openExternally]))
 
         // Lệnh xóa tách riêng ở cuối và gọi đúng tên hồ sơ, kể cả sau khi đổi chỗ.
         let clear = UIAction(
-            title: "Xóa dữ liệu khung \(id.label)", image: UIImage(systemName: "trash"),
-            attributes: state.isClearingData ? [.destructive, .disabled] : .destructive
+            title: "Xóa dữ liệu khung \(id.label)", image: UIImage(systemName: "trash"), attributes: .destructive
         ) { [weak self] _ in self?.confirmClearData(for: id) }
-
-        return [
-            UIMenu(options: .displayInline, children: navigation),
-            UIMenu(options: .displayInline, children: [maximize, swap, equalize]),
-            UIMenu(options: .displayInline, children: [share, openExternally]),
-            UIMenu(options: .displayInline, children: [clear]),
-        ]
+        groups.append(UIMenu(options: .displayInline, children: [clear]))
+        return groups
     }
 
-    private func openExternally(_ url: URL) {
-        guard url.scheme?.lowercased() == "https" else { return }
-        UIApplication.shared.open(url)
-    }
-
-    private func share(_ url: URL, from id: SessionID) {
-        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        controller.popoverPresentationController?.sourceView = panes[id]?.header.moreButton
-        present(controller, animated: true)
-    }
-
-    private func confirmClearData(for id: SessionID) {
-        guard let session = sessions[id], !session.state.isClearingData else { return }
+    /// Liên kết từ tab riêng tư chỉ rời app sau khi người dùng xác nhận rõ ràng.
+    private func confirmLeavingPrivateMode(
+        from id: SessionID, tabID: TabID, action: String, then perform: @escaping @MainActor () -> Void
+    ) {
+        guard let session = pinnedSession(id, tabID) else { return }
+        guard session.isPrivate else {
+            perform()
+            return
+        }
         let alert = UIAlertController(
-            title: "Xóa dữ liệu khung \(id.label)?",
-            message: "Cookie, dữ liệu đăng nhập, bộ nhớ đệm và lịch sử quay lại của khung \(id.label) "
-                + "sẽ bị xóa. Khung \(id.other.label) không bị ảnh hưởng.",
+            title: "Liên kết sẽ rời chế độ riêng tư",
+            message: "Ứng dụng hoặc trang nhận liên kết không dùng kho dữ liệu tạm của tab riêng tư khung \(id.label) "
+                + "và có thể lưu lại liên kết.",
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: "Hủy", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Xóa dữ liệu khung \(id.label)", style: .destructive) { [weak session] _ in
-            Task { await session?.clearWebsiteData() }
+        alert.addAction(UIAlertAction(title: action, style: .default) { [weak self] _ in
+            guard self?.pinnedSession(id, tabID) != nil else { return }
+            perform()
         })
         present(alert, animated: true)
     }
+
+    private func openExternally(_ url: URL, from id: SessionID, tabID: TabID) {
+        guard url.scheme?.lowercased() == "https" else { return }
+        confirmLeavingPrivateMode(from: id, tabID: tabID, action: "Mở bên ngoài") {
+            UIApplication.shared.open(url)
+        }
+    }
+
+    private func share(_ url: URL, from id: SessionID, tabID: TabID) {
+        confirmLeavingPrivateMode(from: id, tabID: tabID, action: "Chia sẻ") { [weak self] in
+            guard let self, presentedViewController == nil else { return }
+            view.endEditing(true)
+            let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            controller.popoverPresentationController?.sourceView = panes[id]?.header.moreButton
+            present(controller, animated: true)
+        }
+    }
+
+    // MARK: Xóa dữ liệu khung
+
+    private func confirmClearData(for id: SessionID) {
+        guard let paneTabs = tabs[id], !paneTabs.isClearingData else { return }
+        let label = id.label
+        let alert = UIAlertController(
+            title: "Xóa dữ liệu khung \(label)?",
+            message: "Mọi tab thường và riêng tư của khung \(label) sẽ đóng. Cookie, dữ liệu đăng nhập, bộ nhớ đệm "
+                + "và danh sách lịch sử của khung \(label) sẽ bị xóa. Dấu trang và khung \(id.other.label) được giữ nguyên.",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "Hủy", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Xóa dữ liệu khung \(label)", style: .destructive) { [weak self] _ in
+            Task { await self?.clearData(for: id) }
+        })
+        present(alert, animated: true)
+    }
+
+    /// Xóa ở cấp khung rồi báo đúng kết quả trong tab trống mới của khung đó.
+    func clearData(for id: SessionID) async {
+        guard let paneTabs = tabs[id], let result = await paneTabs.clearAllData() else { return }
+        reportClearResult(result.historyCleared, for: id)
+    }
+
+    private func reportClearResult(_ historyCleared: Bool, for id: SessionID) {
+        guard let paneTabs = tabs[id] else { return }
+        if historyCleared {
+            paneTabs.current.show(.dataCleared(pane: id))
+            UIAccessibility.post(notification: .announcement, argument: "Đã xóa dữ liệu khung \(id.label)")
+            return
+        }
+        // Thông báo trong tab có nút Thử lại, nên vẫn thử lại được khi đang có màn hình khác mở.
+        paneTabs.current.show(.historyNotCleared(pane: id))
+        guard presentedViewController == nil else { return }
+        let alert = UIAlertController(
+            title: "Chưa xóa xong dữ liệu khung \(id.label)",
+            message: "Đã đóng mọi tab và xóa dữ liệu website của khung \(id.label), nhưng chưa xóa được danh sách "
+                + "lịch sử trên máy. Thử xóa lịch sử lại?",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "Để sau", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Thử lại", style: .default) { [weak self] _ in
+            self?.retryClearingHistory(for: id)
+        })
+        present(alert, animated: true)
+    }
+
+    private func retryClearingHistory(for id: SessionID) {
+        guard let library = libraries[id] else { return }
+        Task { [weak self] in
+            let cleared = await library.clearHistory()
+            self?.reportClearResult(cleared, for: id)
+        }
+    }
+
+    #if DEBUG
+    // MARK: Kiểm thử
+
+    /// Chỉ để unit test truy cập các tab của một khung.
+    func paneTabs(for id: SessionID) -> PaneTabs? { tabs[id] }
+    #endif
 }
 
 // MARK: - PaneViewDelegate
 
 extension SplitBrowserViewController: PaneViewDelegate {
     func paneViewDidReceiveInteraction(_ pane: PaneView) {
-        setActive(pane.session.id)
+        setActive(pane.paneID)
     }
 
     func paneViewDidBeginEditing(_ pane: PaneView) {
-        setActive(pane.session.id)
+        setActive(pane.paneID)
         // Khi bàn phím đã mở sẵn (chuyển từ khung kia sang), cập nhật trường đang nhập ngay.
         guard screenState.keyboard != nil else { return }
         updateKeyboardContext(isVisible: true, animated: true)
     }
 
     func paneViewMenuElements(_ pane: PaneView) -> [UIMenuElement] {
-        menuElements(for: pane.session.id)
+        menuElements(for: pane.paneID)
     }
 
     func paneViewRequestsRestoreSplit(_ pane: PaneView) {
         guard screenState.arrangement.maximized != nil else { return }
-        toggleMaximize(pane.session.id)
+        toggleMaximize(pane.paneID)
+    }
+
+    func paneViewRequestsTabList(_ pane: PaneView) {
+        presentTabList(for: pane.paneID)
     }
 }
 
-// MARK: - BrowserSessionDelegate
+// MARK: - PaneTabsDelegate
 
-extension SplitBrowserViewController: BrowserSessionDelegate {
-    func browserSessionDidChangeState(_ session: BrowserSession) {
-        panes[session.id]?.render()
+extension SplitBrowserViewController: PaneTabsDelegate {
+    func paneTabsDidChangeCurrentTab(_ tabs: PaneTabs) {
+        guard let pane = panes[tabs.pane] else { return }
+        pane.setLocked(tabs.isClearingData)
+        pane.display(tabs.current)
+        updateTabIndicators(for: tabs.pane)
     }
 
-    func browserSession(_ session: BrowserSession, didInstall webView: WKWebView) {
-        panes[session.id]?.host(webView)
-        panes[session.id]?.render()
+    func paneTabs(_ tabs: PaneTabs, currentTabDidChangeState session: BrowserSession) {
+        panes[tabs.pane]?.render()
+        updateBookmarkIndicator(for: tabs.pane)
     }
 
-    func browserSession(_ session: BrowserSession, present viewController: UIViewController) -> Bool {
-        guard view.window != nil, presentedViewController == nil else { return false }
+    func paneTabsDidBeginClearingData(_ tabs: PaneTabs) {
+        panes[tabs.pane]?.setLocked(true)
+    }
+
+    func paneTabs(_ tabs: PaneTabs, present viewController: UIViewController, from session: BrowserSession) -> Bool {
+        // Không trình bày khi màn hình khác đang mở hoặc nội dung riêng tư đang được che.
+        guard view.window != nil, presentedViewController == nil, privacyCover == nil else { return false }
         present(viewController, animated: true)
         return true
     }
 
-    func browserSession(_ session: BrowserSession, openExternally url: URL) {
-        openExternally(url)
+    func paneTabs(_ tabs: PaneTabs, openExternally url: URL, from session: BrowserSession) {
+        openExternally(url, from: tabs.pane, tabID: session.tabID)
     }
+
+    func paneTabsRequestsHistoryRetry(_ tabs: PaneTabs) {
+        retryClearingHistory(for: tabs.pane)
+    }
+}
+
+// MARK: - LibraryNavigator
+
+extension SplitBrowserViewController: LibraryNavigator {
+    /// Mở từ dấu trang/lịch sử trong tab hiện tại hoặc tab thường mới của đúng khung và hồ sơ đó.
+    /// Địa chỉ được kiểm tra lại (kể cả khi đọc từ đĩa) rồi vẫn đi qua `AddressClassifier` khi tải.
+    func openFromLibrary(_ url: URL, inNewTab: Bool, pane: SessionID, profileID: UUID) {
+        guard let paneTabs = tabs[pane], paneTabs.profileID == profileID, !paneTabs.isClearingData,
+              URLSafetyPolicy.isStorable(url)
+        else { return }
+        let target = inNewTab || paneTabs.current.isPrivate ? paneTabs.newTab(in: .normal) : paneTabs.current
+        target.open(url)
+    }
+}
+
+// MARK: - Lớp che riêng tư
+
+/// Che toàn bộ cửa sổ khi app rời trạng thái hoạt động mà còn tab riêng tư.
+final class PrivacyCoverView: UIView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .systemBackground
+        accessibilityIdentifier = "privacyCover"
+        accessibilityViewIsModal = true
+
+        let icon = UIImageView(image: UIImage(systemName: "eye.slash.fill"))
+        icon.tintColor = Design.Palette.privateAccent
+        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .largeTitle)
+        let label = UILabel()
+        label.text = "DuoBrowse đang che nội dung riêng tư"
+        label.font = .preferredFont(forTextStyle: .headline)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = .secondaryLabel
+        label.numberOfLines = 0
+        label.textAlignment = .center
+        let stack = UIStackView(arrangedSubviews: [icon, label])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = Design.Spacing.m
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 32),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) không được hỗ trợ") }
 }
 
 // MARK: - Hỗ trợ

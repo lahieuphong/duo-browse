@@ -5,27 +5,31 @@ import WebKit
 @MainActor
 protocol BrowserSessionDelegate: AnyObject {
     func browserSessionDidChangeState(_ session: BrowserSession)
-    /// Phiên vừa gắn một web view mới (lúc tạo hoặc sau khi xóa dữ liệu).
-    func browserSession(_ session: BrowserSession, didInstall webView: WKWebView)
-    /// Trả về `false` nếu không trình bày được lúc này; phiên sẽ tự hoàn tất callback của WebKit.
+    /// Trả về `false` nếu không trình bày được lúc này (ví dụ tab đang ở nền); phiên sẽ tự hoàn tất
+    /// callback của WebKit bằng hành động mặc định.
     func browserSession(_ session: BrowserSession, present viewController: UIViewController) -> Bool
     /// Người dùng chủ động chọn mở một địa chỉ HTTPS bên ngoài app.
     func browserSession(_ session: BrowserSession, openExternally url: URL)
+    /// Người dùng bấm Thử lại trên thông báo “chưa xóa xong lịch sử” của tab.
+    func browserSessionRequestsHistoryRetry(_ session: BrowserSession)
 }
 
-/// Một phiên duyệt độc lập.
+/// Một tab duyệt web.
 ///
-/// Mỗi phiên sở hữu một WKWebView, một WKWebViewConfiguration, một kho dữ liệu theo UUID,
-/// delegate điều hướng/UI và trạng thái riêng (địa chỉ, bản nháp, tiến độ, lỗi, lịch sử).
-/// Phiên không biết mình đang ở trên hay dưới; vị trí do `SplitArrangement` quyết định.
+/// Mỗi tab sở hữu một WKWebView (cùng cấu hình và kho dữ liệu được truyền vào trước khi tạo),
+/// delegate điều hướng/UI và trạng thái riêng: địa chỉ, tiêu đề, bản nháp, tiến độ, lỗi, Quay lại/Tiến.
+/// `id` là khung (A/B) chứa tab; tab không biết khung đang ở trên hay dưới.
 @MainActor
 final class BrowserSession: NSObject {
+    /// Khung chứa tab này.
     let id: SessionID
-    var profileID: UUID { factory.profileID }
+    let tabID: TabID
+    let isPrivate: Bool
     weak var delegate: (any BrowserSessionDelegate)?
 
-    /// `nil` chỉ trong lúc đang xóa dữ liệu hồ sơ.
+    /// `nil` sau khi tab đã đóng.
     private(set) var webView: WKWebView?
+    private(set) var isClosed = false
 
     private(set) var state = BrowserState() {
         didSet {
@@ -38,21 +42,38 @@ final class BrowserSession: NSObject {
     var addressDraft: String?
 
     private let classifier: AddressClassifier
-    private let factory: WebViewFactory
+    /// Chỉ tab thường có nơi ghi lịch sử; tab riêng tư luôn là `nil`.
+    private weak var historyRecorder: (any HistoryRecording)?
     private var observations: [NSKeyValueObservation] = []
+    private var tracker = NavigationTracker<ObjectIdentifier>()
     /// Điều hướng khung chính đang chờ có phải gửi biểu mẫu POST không.
     private var pendingNavigationIsFormSubmission = false
     /// Trang hiện tại có phải kết quả của POST không (để Tải lại không gửi lại biểu mẫu).
     private var currentPageCameFromForm = false
+    /// Hộp thoại JavaScript đang hiện: đóng tab thì đóng hộp thoại và trả kết quả mặc định đúng một lần.
+    private var activeDialogs: [ObjectIdentifier: (alert: UIAlertController, cancel: () -> Void)] = [:]
 
     private static let logger = Logger(subsystem: "io.github.lahieuphong.DuoBrowse", category: "session")
+    /// Khóa cho điều hướng không có đối tượng `WKNavigation` (WebKit có thể truyền `nil`).
+    private static let missingNavigation = ObjectIdentifier(BrowserSession.self)
 
-    init(id: SessionID, classifier: AddressClassifier, factory: WebViewFactory) {
+    init(
+        id: SessionID, tabID: TabID = TabID(), isPrivate: Bool = false,
+        classifier: AddressClassifier, factory: WebViewFactory, dataStore: WKWebsiteDataStore,
+        historyRecorder: (any HistoryRecording)? = nil
+    ) {
         self.id = id
+        self.tabID = tabID
+        self.isPrivate = isPrivate
         self.classifier = classifier
-        self.factory = factory
+        self.historyRecorder = isPrivate ? nil : historyRecorder
         super.init()
-        install(factory.makeWebView(for: id))
+        let webView = factory.makeWebView(for: id, dataStore: dataStore)
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        self.webView = webView
+        observeState(of: webView)
+        syncFromWebView()
     }
 
     // MARK: Lệnh của người dùng
@@ -73,7 +94,8 @@ final class BrowserSession: NSObject {
         return resolution
     }
 
-    /// Mở một địa chỉ do app cung cấp (lối tắt, Thử lại, Thử HTTPS).
+    /// Mở một địa chỉ do app cung cấp (lối tắt, dấu trang, lịch sử, Thử lại, Thử HTTPS).
+    /// Luôn đi qua `AddressClassifier`, kể cả địa chỉ đọc từ đĩa.
     func open(_ url: URL) {
         switch classifier.evaluateWebNavigation(to: url) {
         case .allow:
@@ -114,6 +136,9 @@ final class BrowserSession: NSObject {
         case .openExternally(let url):
             state.issue = nil
             delegate?.browserSession(self, openExternally: url)
+        case .retryClearingHistory:
+            state.issue = nil
+            delegate?.browserSessionRequestsHistoryRetry(self)
         }
     }
 
@@ -121,23 +146,36 @@ final class BrowserSession: NSObject {
         state.issue = nil
     }
 
-    /// Xóa toàn bộ dữ liệu website của riêng hồ sơ này rồi tạo lại web view (lịch sử trống).
-    func clearWebsiteData() async {
-        guard !state.isClearingData else { return }
+    /// Hiện một thông báo (không phải lỗi tải) trong tab, ví dụ kết quả xóa dữ liệu.
+    func show(_ notice: PageIssue) {
+        guard !isClosed else { return }
+        state.issue = notice
+    }
+
+    /// Đóng tab: dừng tải, đóng hộp thoại đang chờ (trả kết quả mặc định), gỡ observer, delegate
+    /// và mọi tham chiếu tới web view. Không tải lại gì sau đó.
+    func close() {
+        guard !isClosed else { return }
+        isClosed = true
+        let dialogs = activeDialogs.values
+        activeDialogs = [:]
+        for dialog in dialogs {
+            dialog.alert.presentingViewController?.dismiss(animated: false)
+            dialog.cancel()
+        }
+        tracker.reset()
+        historyRecorder = nil
         addressDraft = nil
-        pendingNavigationIsFormSubmission = false
-        currentPageCameFromForm = false
-        var cleared = BrowserState()
-        cleared.isClearingData = true
-        state = cleared
-
-        // Dừng trang và gỡ hẳn web view cũ để không còn script nào tạo lại cookie trong lúc xóa.
-        retireWebView()
-        let outcome = await WebsiteDataCleaner.clear(profileID: profileID)
-        Self.logger.info("Khung \(self.id.rawValue, privacy: .public): đã xóa dữ liệu hồ sơ (\(String(describing: outcome), privacy: .public))")
-
-        install(factory.makeWebView(for: id))
-        state.isClearingData = false
+        if let webView {
+            observations.forEach { $0.invalidate() }
+            observations = []
+            webView.stopLoading()
+            webView.navigationDelegate = nil
+            webView.uiDelegate = nil
+            webView.removeFromSuperview()
+        }
+        webView = nil
+        delegate = nil
     }
 
     // MARK: Chi tiết
@@ -160,26 +198,6 @@ final class BrowserSession: NSObject {
         } else {
             webView.reload()
         }
-    }
-
-    private func install(_ webView: WKWebView) {
-        webView.navigationDelegate = self
-        webView.uiDelegate = self
-        self.webView = webView
-        observeState(of: webView)
-        syncFromWebView()
-        delegate?.browserSession(self, didInstall: webView)
-    }
-
-    private func retireWebView() {
-        guard let webView else { return }
-        observations.forEach { $0.invalidate() }
-        observations = []
-        webView.stopLoading()
-        webView.navigationDelegate = nil
-        webView.uiDelegate = nil
-        webView.removeFromSuperview()
-        self.webView = nil
     }
 
     private func observeState(of webView: WKWebView) {
@@ -207,9 +225,10 @@ final class BrowserSession: NSObject {
         state = next
     }
 
-    private func handleNavigationFailure(_ error: any Error, in webView: WKWebView) {
-        guard webView === self.webView,
-              let issue = PageIssue.navigationFailure(error, wasFormSubmission: pendingNavigationIsFormSubmission)
+    private func handleNavigationFailure(_ error: any Error, navigation: WKNavigation?, in webView: WKWebView) {
+        guard webView === self.webView else { return }
+        tracker.failed(Self.key(navigation))
+        guard let issue = PageIssue.navigationFailure(error, wasFormSubmission: pendingNavigationIsFormSubmission)
         else { return }
         let nsError = error as NSError
         // Chỉ ghi miền và mã lỗi; không ghi URL hay nội dung trang.
@@ -219,15 +238,43 @@ final class BrowserSession: NSObject {
 
     private func dialogTitle(for frame: WKFrameInfo) -> String {
         let host = frame.securityOrigin.host
-        return host.isEmpty ? "Khung \(id.label)" : "Khung \(id.label) • \(host)"
+        let pane = isPrivate ? "Khung \(id.label) • Riêng tư" : "Khung \(id.label)"
+        return host.isEmpty ? pane : "\(pane) • \(host)"
     }
 
-    private func presentDialog(_ alert: UIAlertController, otherwise fallback: () -> Void) {
-        if delegate?.browserSession(self, present: alert) != true { fallback() }
+    /// Trình bày hộp thoại; nếu không được (tab nền, tab đã đóng, đang có màn hình khác) thì `cancel`
+    /// chạy ngay. Đóng tab khi hộp thoại đang hiện cũng gọi `cancel`. `Once` bảo đảm đúng một lần.
+    private func presentDialog(_ alert: UIAlertController, cancel: @escaping () -> Void) {
+        guard !isClosed, delegate?.browserSession(self, present: alert) == true else {
+            cancel()
+            return
+        }
+        let key = ObjectIdentifier(alert)
+        activeDialogs[key] = (alert, cancel)
+    }
+
+    private func dialogFinished(_ alert: UIAlertController) {
+        activeDialogs[ObjectIdentifier(alert)] = nil
+    }
+
+    private static func key(_ navigation: WKNavigation?) -> ObjectIdentifier {
+        navigation.map(ObjectIdentifier.init) ?? missingNavigation
     }
 
     private static func httpsURL(_ url: URL?) -> URL? {
         url?.scheme?.lowercased() == "https" ? url : nil
+    }
+}
+
+/// Chạy một khối đúng một lần (kết thúc continuation của WebKit).
+@MainActor
+private final class Once {
+    private var done = false
+
+    func run(_ body: () -> Void) {
+        guard !done else { return }
+        done = true
+        body()
     }
 }
 
@@ -260,7 +307,9 @@ extension BrowserSession: WKNavigationDelegate {
         }
         switch classifier.evaluateWebNavigation(to: navigationAction.request.url) {
         case .allow:
-            pendingNavigationIsFormSubmission = navigationAction.request.httpMethod?.uppercased() == "POST"
+            let isForm = navigationAction.request.httpMethod?.uppercased() == "POST"
+            pendingNavigationIsFormSubmission = isForm
+            tracker.decided(isFormSubmission: isForm, historyToken: historyRecorder?.historyToken ?? -1)
             decisionHandler(.allow)
         case .block(let reason):
             decisionHandler(.cancel)
@@ -274,18 +323,31 @@ extension BrowserSession: WKNavigationDelegate {
         decidePolicyFor navigationResponse: WKNavigationResponse,
         decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
     ) {
+        guard webView === self.webView else {
+            decisionHandler(.cancel)
+            return
+        }
         if navigationResponse.isForMainFrame, !navigationResponse.canShowMIMEType {
             // Chưa có trình quản lý tải xuống.
             decisionHandler(.cancel)
             state.issue = .unsupportedContent(externalURL: Self.httpsURL(navigationResponse.response.url))
             return
         }
+        if navigationResponse.isForMainFrame {
+            tracker.received(statusCode: (navigationResponse.response as? HTTPURLResponse)?.statusCode)
+        }
         decisionHandler(.allow)
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         guard webView === self.webView else { return }
+        tracker.started(Self.key(navigation))
         state.issue = nil
+    }
+
+    func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        guard webView === self.webView else { return }
+        tracker.redirected(Self.key(navigation))
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
@@ -299,20 +361,25 @@ extension BrowserSession: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === self.webView else { return }
         syncFromWebView()
+        // Ghi lịch sử theo sự kiện hoàn tất của đúng lượt tải này, không theo từng thay đổi KVO.
+        if let completed = tracker.finished(Self.key(navigation), url: webView.url, title: webView.title) {
+            historyRecorder?.record(completed)
+        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
-        handleNavigationFailure(error, in: webView)
+        handleNavigationFailure(error, navigation: navigation, in: webView)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
-        handleNavigationFailure(error, in: webView)
+        handleNavigationFailure(error, navigation: navigation, in: webView)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard webView === self.webView else { return }
-        // Không tự tải lại để tránh vòng lặp; người dùng bấm Thử lại ở đúng khung này.
+        // Không tự tải lại để tránh vòng lặp; người dùng bấm Thử lại ở đúng tab này.
         Self.logger.error("Khung \(self.id.rawValue, privacy: .public): tiến trình WebContent đã dừng")
+        tracker.reset()
         state.issue = .processTerminated(lastURL: webView.url ?? state.url)
         syncFromWebView()
     }
@@ -331,7 +398,7 @@ extension BrowserSession: WKUIDelegate {
         let url = navigationAction.request.url
         let isAllowed = classifier.evaluateWebNavigation(to: url) == .allow
         if navigationAction.navigationType == .linkActivated, isAllowed {
-            // Liên kết target=_blank người dùng bấm: mở đúng một lần ngay trong khung nguồn.
+            // Liên kết target=_blank người dùng bấm: mở đúng một lần ngay trong tab nguồn.
             webView.load(navigationAction.request)
         } else {
             // Cửa sổ bật lên (thường là đăng nhập): chặn, để người dùng chủ động mở bên ngoài.
@@ -341,17 +408,23 @@ extension BrowserSession: WKUIDelegate {
     }
 
     // Các hộp thoại JavaScript dùng biến thể async để chữ ký khớp chắc chắn với WebKit;
-    // hành động mặc định (OK/Hủy) luôn được trả về đúng một lần, kể cả khi không trình bày được.
+    // hành động mặc định (OK/Hủy) luôn được trả về đúng một lần, kể cả khi không trình bày được
+    // hoặc khi tab bị đóng lúc hộp thoại đang hiện.
 
     func webView(
         _ webView: WKWebView,
         runJavaScriptAlertPanelWithMessage message: String,
         initiatedByFrame frame: WKFrameInfo
     ) async {
+        guard webView === self.webView else { return }
         let alert = UIAlertController(title: dialogTitle(for: frame), message: message, preferredStyle: .alert)
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in continuation.resume() })
-            presentDialog(alert) { continuation.resume() }
+            let once = Once()
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self, weak alert] _ in
+                if let alert { self?.dialogFinished(alert) }
+                once.run { continuation.resume() }
+            })
+            presentDialog(alert) { once.run { continuation.resume() } }
         }
     }
 
@@ -360,11 +433,19 @@ extension BrowserSession: WKUIDelegate {
         runJavaScriptConfirmPanelWithMessage message: String,
         initiatedByFrame frame: WKFrameInfo
     ) async -> Bool {
+        guard webView === self.webView else { return false }
         let alert = UIAlertController(title: dialogTitle(for: frame), message: message, preferredStyle: .alert)
         return await withCheckedContinuation { continuation in
-            alert.addAction(UIAlertAction(title: "Hủy", style: .cancel) { _ in continuation.resume(returning: false) })
-            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in continuation.resume(returning: true) })
-            presentDialog(alert) { continuation.resume(returning: false) }
+            let once = Once()
+            alert.addAction(UIAlertAction(title: "Hủy", style: .cancel) { [weak self, weak alert] _ in
+                if let alert { self?.dialogFinished(alert) }
+                once.run { continuation.resume(returning: false) }
+            })
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self, weak alert] _ in
+                if let alert { self?.dialogFinished(alert) }
+                once.run { continuation.resume(returning: true) }
+            })
+            presentDialog(alert) { once.run { continuation.resume(returning: false) } }
         }
     }
 
@@ -374,14 +455,21 @@ extension BrowserSession: WKUIDelegate {
         defaultText: String?,
         initiatedByFrame frame: WKFrameInfo
     ) async -> String? {
+        guard webView === self.webView else { return nil }
         let alert = UIAlertController(title: dialogTitle(for: frame), message: prompt, preferredStyle: .alert)
         alert.addTextField { $0.text = defaultText }
         return await withCheckedContinuation { continuation in
-            alert.addAction(UIAlertAction(title: "Hủy", style: .cancel) { _ in continuation.resume(returning: nil) })
-            alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak alert] _ in
-                continuation.resume(returning: alert?.textFields?.first?.text ?? "")
+            let once = Once()
+            alert.addAction(UIAlertAction(title: "Hủy", style: .cancel) { [weak self, weak alert] _ in
+                if let alert { self?.dialogFinished(alert) }
+                once.run { continuation.resume(returning: nil) }
             })
-            presentDialog(alert) { continuation.resume(returning: nil) }
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self, weak alert] _ in
+                let text = alert?.textFields?.first?.text ?? ""
+                if let alert { self?.dialogFinished(alert) }
+                once.run { continuation.resume(returning: text) }
+            })
+            presentDialog(alert) { once.run { continuation.resume(returning: nil) } }
         }
     }
 
@@ -396,3 +484,17 @@ extension BrowserSession: WKUIDelegate {
         decisionHandler(.deny)
     }
 }
+
+// MARK: - Kiểm thử
+
+#if DEBUG
+extension BrowserSession {
+    /// Chỉ cho unit test: đưa một lượt điều hướng hoàn tất tổng hợp vào đúng đường ghi lịch sử của tab.
+    func simulateCompletedNavigation(_ navigation: CompletedNavigation) {
+        historyRecorder?.record(navigation)
+    }
+
+    /// Chỉ cho unit test: số hộp thoại JavaScript đang chờ trả lời.
+    var pendingDialogCount: Int { activeDialogs.count }
+}
+#endif

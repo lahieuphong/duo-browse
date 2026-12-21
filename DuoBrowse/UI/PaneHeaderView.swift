@@ -1,7 +1,8 @@
 import UIKit
 
 /// Thanh công cụ dùng chung cho cả khung A và B, đúng một hàng:
-/// nhãn A/B, Quay lại, ô địa chỉ co giãn, Tải lại/Dừng, Chia lại (khi phóng to), Thêm.
+/// nhãn A/B (kèm biểu tượng Riêng tư khi đang xem tab riêng tư), Quay lại, ô địa chỉ co giãn,
+/// Tải lại/Dừng, Chia lại (khi phóng to), Các tab (số tab của nhóm đang xem), Thêm.
 /// Khi sửa địa chỉ, các nút phụ tạm thu lại và hiện Hủy trong chính hàng đó.
 /// Ngay dưới hàng là đường tiến độ 2 pt được dành sẵn, nên nội dung web không bị đẩy.
 final class PaneHeaderView: UIView, UITextFieldDelegate {
@@ -10,12 +11,14 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
     let backButton: UIButton
     let reloadButton: UIButton
     let restoreButton: UIButton
+    let tabsButton: UIButton
     let moreButton: UIButton
     let cancelButton: UIButton
 
     var onBack: (@MainActor () -> Void)?
     var onReloadOrStop: (@MainActor () -> Void)?
     var onRestore: (@MainActor () -> Void)?
+    var onShowTabs: (@MainActor () -> Void)?
     /// Trả về `true` nếu địa chỉ được chấp nhận và ô nên đóng bàn phím.
     var onSubmit: (@MainActor (String) -> Bool)?
     /// Trả về nội dung ban đầu khi bắt đầu sửa: bản nháp nếu có, nếu không là URL đầy đủ.
@@ -34,8 +37,14 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
 
     /// Khi hàng quá hẹp, Quay lại nằm trong menu Thêm để ô địa chỉ còn đủ chỗ.
     private(set) var collapsesBackButton = false
+    /// Hẹp hơn nữa thì Các tab cũng nằm trong menu Thêm.
+    private(set) var collapsesTabsButton = false
+    /// Khung đang xóa dữ liệu: mọi lệnh tạm khóa.
+    private(set) var isLocked = false
+    private(set) var isShowingPrivateTab = false
 
     private let badge = UILabel()
+    private let privateIndicator = UIImageView(image: UIImage(systemName: "eye.slash.fill"))
     private let stack: UIStackView
     private let progressView = UIProgressView(progressViewStyle: .bar)
     private let separator = UIView()
@@ -56,6 +65,8 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
                                            identifier: "reload.\(sessionID.rawValue)")
         restoreButton = Self.makeIconButton(symbol: "rectangle.split.1x2", label: "Chia lại hai khung, \(name)",
                                             identifier: "restore.\(sessionID.rawValue)")
+        tabsButton = Self.makeIconButton(symbol: "1.square", label: "Các tab, \(name)",
+                                         identifier: "tabs.\(sessionID.rawValue)")
         moreButton = Self.makeIconButton(symbol: "ellipsis.circle", label: "Thêm thao tác, \(name)",
                                          identifier: "more.\(sessionID.rawValue)")
         var cancelConfiguration = UIButton.Configuration.plain()
@@ -75,6 +86,7 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
         maximumContentSizeCategory = .accessibilityMedium
 
         configureBadge()
+        configurePrivateIndicator()
         configureAddressField()
         configureButtons()
         configureLayout()
@@ -88,6 +100,7 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
         }
         updateMetrics()
         updateBadgeAppearance()
+        setTabs(count: 1, isPrivate: false)
         updateControlVisibility()
     }
 
@@ -108,9 +121,12 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let collapses = bounds.width > 0 && bounds.width < Design.Metrics.compactToolbarWidth
-        if collapses != collapsesBackButton {
-            collapsesBackButton = collapses
+        let width = bounds.width
+        let collapsesBack = width > 0 && width < Design.Metrics.compactToolbarWidth
+        let collapsesTabs = width > 0 && width < Design.Metrics.narrowToolbarWidth
+        if collapsesBack != collapsesBackButton || collapsesTabs != collapsesTabsButton {
+            collapsesBackButton = collapsesBack
+            collapsesTabsButton = collapsesTabs
             updateControlVisibility()
         }
     }
@@ -150,8 +166,10 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
 
     func render(_ state: BrowserState) {
         defer { lastState = state }
-        backButton.isEnabled = state.canGoBack && !state.isClearingData
-        moreButton.isEnabled = !state.isClearingData
+        backButton.isEnabled = state.canGoBack && !isLocked
+        moreButton.isEnabled = !isLocked
+        tabsButton.isEnabled = !isLocked
+        addressField.isEnabled = !isLocked
 
         if state.isLoading != isShowingStop || lastState == nil {
             // Dừng phải dùng được ngay, không chờ đường tiến độ.
@@ -159,7 +177,7 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
             reloadButton.configuration?.image = UIImage(systemName: state.isLoading ? "xmark" : "arrow.clockwise")
             reloadButton.accessibilityLabel = (state.isLoading ? "Dừng tải, " : "Tải lại, ") + "khung \(sessionID.label)"
         }
-        reloadButton.isEnabled = !state.isClearingData && (state.isLoading || state.url != nil)
+        reloadButton.isEnabled = !isLocked && (state.isLoading || state.url != nil)
 
         if !addressField.isEditing, state.url != lastState?.url || lastState == nil {
             showDisplayAddress(of: state)
@@ -170,6 +188,39 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
     func cancelEditing() {
         onCancelEditing?()
         addressField.resignFirstResponder()
+    }
+
+    /// Khung chuyển sang tab khác: kết thúc sửa địa chỉ (bản nháp vẫn nằm trong tab cũ), hủy hẹn giờ
+    /// tiến độ của tab cũ. Lần `render` kế tiếp vẽ lại toàn bộ theo tab mới.
+    func prepareForTabSwitch() {
+        if addressField.isFirstResponder { addressField.resignFirstResponder() }
+        lastState = nil
+        progressPresenter.reset()
+    }
+
+    /// Số tab của nhóm đang xem và nhóm đó có phải Riêng tư không.
+    func setTabs(count: Int, isPrivate: Bool) {
+        let base = count <= 50 ? "\(count).square" : "square.on.square"
+        tabsButton.configuration?.image = UIImage(systemName: isPrivate ? base + ".fill" : base)
+        tabsButton.accessibilityValue = "\(count) tab " + (isPrivate ? "riêng tư" : "thường")
+        guard isPrivate != isShowingPrivateTab else { return }
+        isShowingPrivateTab = isPrivate
+        backgroundColor = isPrivate ? Design.Palette.privateToolbarBackground : Design.Palette.toolbarBackground
+        badge.accessibilityLabel = isPrivate ? "Khung \(sessionID.label), riêng tư" : "Khung \(sessionID.label)"
+        addressField.placeholder = isPrivate ? "Tìm kiếm hoặc nhập địa chỉ (riêng tư)" : "Tìm kiếm hoặc nhập địa chỉ"
+        updateControlVisibility()
+    }
+
+    func setBookmarked(_ bookmarked: Bool) {
+        addressField.setBookmarked(bookmarked)
+    }
+
+    /// Khóa mọi lệnh của khung trong lúc xóa dữ liệu.
+    func setLocked(_ locked: Bool) {
+        guard locked != isLocked else { return }
+        isLocked = locked
+        if locked, addressField.isFirstResponder { cancelEditing() }
+        if let lastState { render(lastState) }
     }
 
     // MARK: UITextFieldDelegate
@@ -212,6 +263,18 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
         badge.setContentCompressionResistancePriority(.required, for: .horizontal)
     }
 
+    private func configurePrivateIndicator() {
+        privateIndicator.tintColor = Design.Palette.privateAccent
+        privateIndicator.contentMode = .scaleAspectFit
+        privateIndicator.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .footnote, scale: .medium)
+        privateIndicator.isAccessibilityElement = true
+        privateIndicator.accessibilityLabel = "Tab riêng tư, khung \(sessionID.label)"
+        privateIndicator.accessibilityIdentifier = "private.\(sessionID.rawValue)"
+        privateIndicator.isHidden = true
+        privateIndicator.setContentHuggingPriority(.required, for: .horizontal)
+        privateIndicator.setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
     private func configureAddressField() {
         addressField.delegate = self
         addressField.addTarget(self, action: #selector(addressChanged), for: .editingChanged)
@@ -223,6 +286,7 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
         backButton.addAction(UIAction { [weak self] _ in self?.onBack?() }, for: .primaryActionTriggered)
         reloadButton.addAction(UIAction { [weak self] _ in self?.onReloadOrStop?() }, for: .primaryActionTriggered)
         restoreButton.addAction(UIAction { [weak self] _ in self?.onRestore?() }, for: .primaryActionTriggered)
+        tabsButton.addAction(UIAction { [weak self] _ in self?.onShowTabs?() }, for: .primaryActionTriggered)
         cancelButton.addAction(UIAction { [weak self] _ in self?.cancelEditing() }, for: .primaryActionTriggered)
         // Không để chữ “Hủy” bị cắt khi chữ lớn: ô địa chỉ co lại trước.
         cancelButton.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -238,13 +302,15 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
     }
 
     private func configureLayout() {
-        for view in [badge, backButton, addressField, reloadButton, restoreButton, moreButton, cancelButton] {
+        for view in [badge, privateIndicator, backButton, addressField, reloadButton, restoreButton, tabsButton,
+                     moreButton, cancelButton] {
             stack.addArrangedSubview(view)
         }
         stack.axis = .horizontal
         stack.alignment = .center
         stack.spacing = 0
         stack.setCustomSpacing(Design.Spacing.xs, after: badge)
+        stack.setCustomSpacing(Design.Spacing.xs, after: privateIndicator)
         stack.setCustomSpacing(Design.Spacing.xs, after: backButton)
         stack.setCustomSpacing(Design.Spacing.xs, after: addressField)
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -273,6 +339,7 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
             rowHeight,
             badgeSize,
             badge.heightAnchor.constraint(equalTo: badge.widthAnchor),
+            privateIndicator.widthAnchor.constraint(equalToConstant: 20),
             addressField.heightAnchor.constraint(equalToConstant: Design.Metrics.addressFieldHeight),
             cancelButton.heightAnchor.constraint(equalToConstant: Design.Metrics.touchTarget),
             separator.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -313,11 +380,21 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
 
     private func updateControlVisibility() {
         let editing = addressField.isEditing
-        backButton.isHidden = editing || collapsesBackButton
-        reloadButton.isHidden = editing
-        moreButton.isHidden = editing
-        restoreButton.isHidden = editing || !showsRestoreButton
-        cancelButton.isHidden = !editing
+        let visibility: [(UIView, Bool)] = [
+            (backButton, editing || collapsesBackButton),
+            (reloadButton, editing),
+            (moreButton, editing),
+            (restoreButton, editing || !showsRestoreButton),
+            (tabsButton, editing || collapsesTabsButton),
+            (cancelButton, !editing),
+            // Biểu tượng Riêng tư luôn hiện khi đang xem tab riêng tư, kể cả lúc sửa địa chỉ hay phóng to.
+            (privateIndicator, !isShowingPrivateTab),
+        ]
+        // Chỉ gán khi thật sự đổi: UIStackView đếm các lần ẩn trong khối chuyển động (bàn phím, xoay),
+        // gán lại cùng giá trị có thể để nút kẹt ẩn, ví dụ mất nút Chia lại khi phóng to.
+        for (view, hidden) in visibility where view.isHidden != hidden {
+            view.isHidden = hidden
+        }
     }
 
     private func showProgress(_ display: LoadingProgressPresenter.Display) {
