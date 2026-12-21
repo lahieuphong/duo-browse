@@ -72,6 +72,7 @@ final class TabListViewController: UITableViewController {
     // MARK: Dữ liệu
 
     private func reload() {
+        PerfProbe.count(.tabListReload)
         // Đóng tab riêng tư cuối cùng: danh sách vẫn ở nhóm Riêng tư để thấy trạng thái trống.
         rows = tabs.sessions(in: listedGroup)
         groupControl.selectedSegmentIndex = listedGroup == .normal ? 0 : 1

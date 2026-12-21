@@ -39,6 +39,12 @@ final class SplitBrowserViewController: UIViewController {
     private var screenState: SplitScreenState
     private var lastPersistedLayout: LayoutSettings
     private var lastAppliedFirstFraction = SplitRatio.balanced
+    /// Bố cục đang hiển thị, để bước kéo không đổi frame hay phần trăm nào không phải dàn lại hai khung.
+    private var appliedLayout: SplitLayoutResult?
+    /// Tối đa ba cặp ghim đầu, chỉ tính lại khi danh sách cặp đổi (không theo nhịp tiến độ tải hay đổi tab).
+    private var pinnedPairsCache: [WebsitePair]?
+    /// Trục đã dùng cho mô tả vị trí trong cặp ghim của trang bắt đầu.
+    private var startPagePairsAxis: SplitAxis?
     /// Hồ sơ vừa nhận tương tác của người dùng. Tải nền hay chuyển hướng không đổi giá trị này.
     private var activeSessionID: SessionID = .a
 
@@ -195,19 +201,32 @@ final class SplitBrowserViewController: UIViewController {
         return max(bounds.height, view.safeAreaLayoutGuide.layoutFrame.maxY - containerView.frame.minY)
     }
 
-    private func layoutPanes(in bounds: CGRect) {
+    private func layoutInput(in bounds: CGRect) -> SplitLayoutInput {
         let axis = currentAxis
         let headerHeight = panes[.a]?.headerHeight ?? metrics.headerHeight
         metrics.headerHeight = headerHeight
         // Thanh công cụ lớn theo Dynamic Type; phần web tối thiểu giữ nguyên (106 pt khi xem, 236 pt khi gõ).
         metrics.minimumPaneHeight = headerHeight + 106
         metrics.minimumTypingHeight = headerHeight + 236
-
-        let arrangement = screenState.arrangement
-        let result = SplitLayoutEngine.layout(SplitLayoutInput(
-            bounds: bounds, axis: axis, arrangement: arrangement, keyboard: screenState.keyboard,
+        return SplitLayoutInput(
+            bounds: bounds, axis: axis, arrangement: screenState.arrangement, keyboard: screenState.keyboard,
             metrics: metrics, restingLength: restingLength(for: axis, bounds: bounds)
-        ))
+        )
+    }
+
+    private func layoutPanes(in bounds: CGRect) {
+        PerfProbe.count(.layoutPass)
+        let signpost = PerfProbe.signposter.beginInterval("LayoutPass")
+        defer { PerfProbe.signposter.endInterval("LayoutPass", signpost) }
+        let input = layoutInput(in: bounds)
+        let axis = input.axis
+        let arrangement = input.arrangement
+        let result = SplitLayoutEngine.layout(input)
+        appliedLayout = result
+        if axis != startPagePairsAxis {
+            // Xoay máy: mô tả vị trí trong cặp ghim (trên/dưới ↔ trái/phải) theo trục mới.
+            UIView.performWithoutAnimation { updateStartPagePairs() }
+        }
         if let maximized = arrangement.maximized, let pane = panes[maximized] {
             // Khung phóng to nằm trên để che dần khung kia, không có hai trang chạy đè lên nhau.
             containerView.bringSubviewToFront(pane)
@@ -262,6 +281,8 @@ final class SplitBrowserViewController: UIViewController {
         guard animator.state == .active else { return }
         animator.stopAnimation(false)
         animator.finishAnimation(at: .current)
+        // Khung dừng ở vị trí giữa chừng, khác bố cục đích đã tính: bước kéo kế tiếp phải dàn lại.
+        appliedLayout = nil
     }
 
     private func finalizePaneVisibility() {
@@ -341,7 +362,20 @@ final class SplitBrowserViewController: UIViewController {
         let fraction = SplitLayoutEngine.firstFraction(
             forDividerCenter: position - dragAnchorOffset, in: containerView.bounds, axis: axis, metrics: metrics
         )
+        followDrag(toFirstFraction: fraction)
+    }
+
+    private func followDrag(toFirstFraction fraction: Double) {
+        let signpost = PerfProbe.signposter.beginInterval("DividerFollow")
+        defer { PerfProbe.signposter.endInterval("DividerFollow", signpost) }
         screenState.dragDivider(toFirstFraction: fraction)
+        // Bước kéo dưới một điểm hoặc vượt giới hạn 25–75% cho đúng bố cục đang hiển thị (độ dài làm tròn tới điểm,
+        // tỉ lệ suy ra từ độ dài): không dàn lại hai khung, chỉ giữ nhãn tỉ lệ đúng ngay từ lúc chạm.
+        if let appliedLayout, !containerView.layer.needsLayout(),
+           SplitLayoutEngine.layout(layoutInput(in: containerView.bounds)) == appliedLayout {
+            dividerView.showRatio(SplitRatio.label(firstFraction: lastAppliedFirstFraction))
+            return
+        }
         containerView.setNeedsLayout()
         containerView.layoutIfNeeded()
     }
@@ -359,6 +393,7 @@ final class SplitBrowserViewController: UIViewController {
     }
 
     private func updateDividerAccessibilityValue(axis: SplitAxis) {
+        PerfProbe.count(.dividerAccessibilityUpdate)
         let arrangement = screenState.arrangement
         let percent = SplitRatio.percentages(firstFraction: lastAppliedFirstFraction)
         let firstName = axis == .vertical ? "trên" : "trái"
@@ -395,6 +430,7 @@ final class SplitBrowserViewController: UIViewController {
         // Chỉ giải phóng phần phụ; không đóng tab nào, nhất là tab đang gõ. WebKit tự thu hồi tiến trình
         // của tab nền khi cần, và tab bị dừng sẽ báo Thử lại ngay trong tab đó.
         tabs.values.forEach { $0.releaseAuxiliaryResources() }
+        pinnedPairsCache = nil
     }
 
     // MARK: Lệnh bố cục
@@ -547,6 +583,7 @@ final class SplitBrowserViewController: UIViewController {
     }
 
     private func updateTabIndicators(for id: SessionID) {
+        PerfProbe.count(.tabIndicatorUpdate)
         guard let paneTabs = tabs[id], let header = panes[id]?.header else { return }
         let group = paneTabs.currentGroup
         header.setTabs(count: paneTabs.count(in: group), isPrivate: group == .private)
@@ -567,6 +604,7 @@ final class SplitBrowserViewController: UIViewController {
     }
 
     @objc private func pairsDidChange() {
+        pinnedPairsCache = nil
         updateStartPagePairs()
     }
 
@@ -829,6 +867,8 @@ final class SplitBrowserViewController: UIViewController {
 
     private func finishOpeningPair(_ ticket: PairOpenRequests.Ticket) {
         guard pairRequests.claim(ticket) else { return }
+        let signpost = PerfProbe.signposter.beginInterval("OpenPair")
+        defer { PerfProbe.signposter.endInterval("OpenPair", signpost) }
         // Kiểm tra lại toàn bộ ngay trước khi áp dụng và áp dụng liền, không có khoảng chờ bất đồng bộ.
         switch PairOpener.open(ticket.pairID, library: pairs, panes: pairControllers, mapping: pairMapping) {
         case .success(let plan):
@@ -859,16 +899,23 @@ final class SplitBrowserViewController: UIViewController {
     /// Lối vào cặp trên trang bắt đầu. Khi cả hai khung ở trang bắt đầu, cặp ghim chỉ hiện một lần ở khung
     /// đầu tiên đang thấy; khung kia chỉ có lối vào danh sách.
     private func updateStartPagePairs() {
+        PerfProbe.count(.startPagePairsUpdate)
         let available = pairContextIssue == nil
-        let pinned = available ? pairs.pairs.pinned.prefix(3).map { pair in
+        let axis = currentAxis
+        startPagePairsAxis = axis
+        if available, pinnedPairsCache == nil {
+            pinnedPairsCache = Array(pairs.pairs.pinned.prefix(3))
+        }
+        let pinned = available ? (pinnedPairsCache ?? []).map { pair in
             StartPageView.PinnedPair(
                 id: pair.id, name: pair.name, hosts: "A · \(pair.host(of: .a))  B · \(pair.host(of: .b))",
-                placement: pair.placementDescription(axis: currentAxis)
+                placement: pair.placementDescription(axis: axis)
             )
         } : []
         let arrangement = screenState.arrangement
         let visible = arrangement.maximized.map { [$0] } ?? [arrangement.first, arrangement.second]
         let host = visible.first { tabs[$0]?.current.state.showsStartPage == true }
+        PerfProbe.count(.startPagePairsApplied)
         for id in SessionID.allCases {
             panes[id]?.startPage.setPairs(available: available, pinned: pinned, showsPinned: id == host)
         }
@@ -941,6 +988,33 @@ final class SplitBrowserViewController: UIViewController {
     var currentArrangement: SplitArrangement { screenState.arrangement }
     var currentLayout: LayoutSettings { screenState.persistedLayout }
     func toggleMaximizeForTesting(_ id: SessionID) { toggleMaximize(id) }
+    func swapForTesting() { swapPanes() }
+
+    /// Kiểm thử hiệu năng: lượt kéo thanh chia đi đúng đường của cử chỉ kéo (bắt đầu, bám theo ngón tay
+    /// từng sự kiện, thả) nhưng không cần sự kiện chạm thật.
+    func beginDividerDragForTesting() {
+        layoutGeneration += 1
+        settleLayoutAnimation()
+        screenState.beginDividerDrag()
+        dividerView.setDragging(true)
+    }
+
+    func dragDividerForTesting(toFirstFraction fraction: Double) {
+        followDrag(toFirstFraction: fraction)
+    }
+
+    func endDividerDragForTesting() {
+        dividerView.setDragging(false)
+        if screenState.endDividerDrag() { applyLayout(.snap) }
+        persistLayoutIfNeeded()
+    }
+
+    /// Cả lượt kéo trong một lần chạy đồng bộ (không trả vòng lặp chính giữa các bước).
+    func simulateDividerDrag(throughFirstFractions fractions: [Double]) {
+        beginDividerDragForTesting()
+        fractions.forEach(dragDividerForTesting(toFirstFraction:))
+        endDividerDragForTesting()
+    }
     #endif
 }
 
@@ -977,6 +1051,8 @@ extension SplitBrowserViewController: PaneViewDelegate {
 extension SplitBrowserViewController: PaneTabsDelegate {
     func paneTabsDidChangeCurrentTab(_ tabs: PaneTabs) {
         guard let pane = panes[tabs.pane] else { return }
+        let signpost = PerfProbe.signposter.beginInterval("TabSwitch")
+        defer { PerfProbe.signposter.endInterval("TabSwitch", signpost) }
         pane.setLocked(tabs.isClearingData)
         pane.display(tabs.current)
         updateTabIndicators(for: tabs.pane)
@@ -984,9 +1060,14 @@ extension SplitBrowserViewController: PaneTabsDelegate {
     }
 
     func paneTabs(_ tabs: PaneTabs, currentTabDidChangeState session: BrowserSession) {
-        panes[tabs.pane]?.render()
-        updateBookmarkIndicator(for: tabs.pane)
-        updateStartPagePairs()
+        PerfProbe.count(.currentTabStateDelivered)
+        let signpost = PerfProbe.signposter.beginInterval("StateUpdate")
+        defer { PerfProbe.signposter.endInterval("StateUpdate", signpost) }
+        // Chỉ tiến độ đổi: chỉ đường tiến độ được cập nhật. Dấu trang chỉ tra lại khi địa chỉ đổi; cặp ghim
+        // của trang bắt đầu chỉ xét lại khi tab rời hoặc quay về trang bắt đầu.
+        guard let change = panes[tabs.pane]?.render(), !change.isProgressOnly else { return }
+        if change.addressChanged { updateBookmarkIndicator(for: tabs.pane) }
+        if change.startPageChanged { updateStartPagePairs() }
     }
 
     func paneTabsDidBeginClearingData(_ tabs: PaneTabs) {

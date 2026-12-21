@@ -217,6 +217,7 @@ final class PaneTabs {
     }
 
     private func postChange() {
+        PerfProbe.count(.tabsChangePosted)
         NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
     }
 
@@ -235,6 +236,7 @@ final class PaneTabs {
 extension PaneTabs: BrowserSessionDelegate {
     func browserSessionDidChangeState(_ session: BrowserSession) {
         guard sessions[session.tabID] === session else { return }
+        PerfProbe.count(.tabSummary)
         let summary = Self.summary(of: session)
         if summaries[session.tabID] != summary {
             summaries[session.tabID] = summary

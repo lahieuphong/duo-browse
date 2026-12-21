@@ -35,6 +35,16 @@ final class SplitLayoutTests: XCTestCase {
         XCTAssertEqual(result.appliedFirstFraction, 0.5, accuracy: 0.001)
     }
 
+    /// Kéo thanh chia bỏ qua bước cho kết quả y hệt bố cục đang hiển thị. Điều đó an toàn vì độ dài được làm
+    /// tròn tới điểm và tỉ lệ áp dụng suy ra từ chính độ dài ấy: cùng kết quả nghĩa là cùng frame và cùng phần trăm.
+    func testSubPointAndClampedDragStepsGiveIdenticalLayouts() {
+        let base = layout(SplitArrangement(firstFraction: 0.5))
+        XCTAssertEqual(layout(SplitArrangement(firstFraction: 0.5 + 0.3 / 804)), base, "Bước 0,3 pt")
+        XCTAssertEqual(layout(SplitArrangement(firstFraction: 0.2)), layout(SplitArrangement(firstFraction: 0.25)))
+        XCTAssertEqual(layout(SplitArrangement(firstFraction: 0.8)), layout(SplitArrangement(firstFraction: 0.75)))
+        XCTAssertNotEqual(layout(SplitArrangement(firstFraction: 0.5 + 1.5 / 804)), base, "Bước 1,5 pt")
+    }
+
     func testUserRatioIsClampedBetween25And75Percent() {
         XCTAssertEqual(SplitRatio.clamped(0.1), 0.25)
         XCTAssertEqual(SplitRatio.clamped(0.9), 0.75)

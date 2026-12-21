@@ -67,6 +67,7 @@ final class HistoryListViewController: UITableViewController, UISearchResultsUpd
     }
 
     private func reload() {
+        PerfProbe.count(.historyListReload)
         topRows = []
         if let notice = LibraryStatus.notice(for: library.historyHealth, part: .history, library: library, presenter: self) {
             topRows.append(.status(notice))

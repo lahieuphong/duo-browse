@@ -108,7 +108,8 @@ struct PairList: Equatable, Sendable {
 
     /// Cặp ghim trước; trong mỗi nhóm, sửa gần nhất trước; hòa thì theo thời điểm tạo rồi theo ID (ổn định).
     var sorted: [WebsitePair] {
-        items.sorted { lhs, rhs in
+        PerfProbe.count(.pairSort)
+        return items.sorted { lhs, rhs in
             if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
             if lhs.modifiedAt != rhs.modifiedAt { return lhs.modifiedAt > rhs.modifiedAt }
             if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
@@ -120,6 +121,7 @@ struct PairList: Equatable, Sendable {
 
     /// Tìm theo tên (có hoặc không dấu tiếng Việt) và theo tên miền của hai bên.
     func search(_ query: String) -> [WebsitePair] {
+        PerfProbe.count(.pairSearch)
         let needle = LibrarySearch.folded(query.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !needle.isEmpty else { return sorted }
         return sorted.filter { pair in

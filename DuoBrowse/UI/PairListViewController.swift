@@ -66,12 +66,18 @@ final class PairListViewController: UITableViewController, UISearchResultsUpdati
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(dataDidChange), name: PairLibrary.didChangeNotification,
                            object: library)
-        center.addObserver(self, selector: #selector(dataDidChange), name: PaneTabs.didChangeNotification, object: nil)
+        center.addObserver(self, selector: #selector(tabsDidChange), name: PaneTabs.didChangeNotification, object: nil)
         reload()
     }
 
     @objc private func dataDidChange() {
         reload()
+    }
+
+    /// Tab đổi chỉ ảnh hưởng hàng “Lưu cặp hiện tại” (có lưu được hai trang đang mở không).
+    @objc private func tabsDidChange() {
+        guard let row = topRows.firstIndex(where: { if case .saveCurrent = $0 { true } else { false } }) else { return }
+        tableView.reloadRows(at: [IndexPath(row: row, section: 0)], with: .none)
     }
 
     func updateSearchResults(for searchController: UISearchController) {
@@ -80,6 +86,7 @@ final class PairListViewController: UITableViewController, UISearchResultsUpdati
     }
 
     private func reload() {
+        PerfProbe.count(.pairListReload)
         rows = library.pairs.search(query)
         topRows = []
         if let notice = notice() { topRows.append(.status(notice)) }

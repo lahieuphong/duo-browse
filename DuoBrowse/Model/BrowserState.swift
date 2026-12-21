@@ -11,6 +11,14 @@ struct BrowserState: Equatable, Sendable {
     var showsStartPage = true
     var issue: PageIssue?
 
+    /// Hai trạng thái chỉ khác nhau ở giá trị tiến độ tải.
+    func differsOnlyInProgress(from other: BrowserState) -> Bool {
+        guard progress != other.progress else { return false }
+        var aligned = other
+        aligned.progress = progress
+        return aligned == self
+    }
+
     /// Host thật của trang (không phải tiêu đề do trang tự đặt).
     var displayAddress: String? { Self.displayAddress(for: url) }
 

@@ -46,6 +46,7 @@ struct SettingsStore {
     }
 
     func saveLayout(_ layout: LayoutSettings) {
+        PerfProbe.count(.layoutSaved)
         defaults.set(layout.first.rawValue, forKey: Key.firstSession)
         defaults.set(SplitRatio.clamped(layout.firstFraction), forKey: Key.firstFraction)
     }

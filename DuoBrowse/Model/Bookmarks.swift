@@ -31,6 +31,7 @@ struct BookmarkList: Equatable, Sendable {
     }
 
     func bookmark(for url: URL?) -> Bookmark? {
+        PerfProbe.count(.bookmarkLookup)
         guard let url, let key = URLSafetyPolicy.normalized(url) else { return nil }
         return items.first { $0.url == key }
     }

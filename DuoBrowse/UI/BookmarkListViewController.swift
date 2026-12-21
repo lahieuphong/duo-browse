@@ -62,6 +62,7 @@ final class BookmarkListViewController: UITableViewController, UISearchResultsUp
     }
 
     private func reload() {
+        PerfProbe.count(.bookmarkListReload)
         rows = library.bookmarks.search(query)
         notice = LibraryStatus.notice(for: library.bookmarksHealth, part: .bookmarks, library: library, presenter: self)
         if rows.isEmpty, notice == nil {

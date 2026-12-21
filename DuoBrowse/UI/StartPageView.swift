@@ -145,6 +145,7 @@ final class StartPageView: UIView {
         if pairsSection.isHidden == available { pairsSection.isHidden = !available }
         let pinned = available ? Array(pinned.prefix(3)) : []
         if pinned != pinnedPairs {
+            PerfProbe.count(.pinnedButtonsRebuilt)
             pinnedPairs = pinned
             pinnedButtons.forEach { $0.removeFromSuperview() }
             pinnedButtons = pinned.enumerated().map { index, pair in

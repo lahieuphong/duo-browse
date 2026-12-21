@@ -185,6 +185,12 @@ final class PaneHeaderView: UIView, UITextFieldDelegate {
         progressPresenter.update(isLoading: state.isLoading, progress: state.progress)
     }
 
+    /// Chỉ tiến độ tải đổi: cập nhật đường tiến độ, không đụng tới nút, ô địa chỉ hay biểu tượng.
+    func renderProgress(_ state: BrowserState) {
+        lastState = state
+        progressPresenter.update(isLoading: state.isLoading, progress: state.progress)
+    }
+
     func cancelEditing() {
         onCancelEditing?()
         addressField.resignFirstResponder()

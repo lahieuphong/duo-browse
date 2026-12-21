@@ -34,6 +34,10 @@ final class BrowserSession: NSObject {
     private(set) var state = BrowserState() {
         didSet {
             guard state != oldValue else { return }
+            #if DEBUG
+            PerfProbe.count(.stateChange)
+            if state.differsOnlyInProgress(from: oldValue) { PerfProbe.count(.progressOnlyChange) }
+            #endif
             delegate?.browserSessionDidChangeState(self)
         }
     }
@@ -109,6 +113,11 @@ final class BrowserSession: NSObject {
         self.webView = webView
         observeState(of: webView)
         syncFromWebView()
+        PerfProbe.count(.sessionCreated)
+    }
+
+    deinit {
+        PerfProbe.count(.sessionDeinit)
     }
 
     // MARK: Lệnh của người dùng
@@ -205,6 +214,7 @@ final class BrowserSession: NSObject {
     func close() {
         guard !isClosed else { return }
         isClosed = true
+        PerfProbe.count(.sessionClosed)
         let dialogs = activeDialogs.values
         activeDialogs = [:]
         for dialog in dialogs {
@@ -236,6 +246,7 @@ final class BrowserSession: NSObject {
     private func load(_ url: URL) -> WKNavigation? {
         guard let webView else { return nil }
         state.issue = nil
+        PerfProbe.count(.loadRequested)
         return webView.load(URLRequest(url: url))
     }
 
@@ -249,6 +260,7 @@ final class BrowserSession: NSObject {
             // Không tự gửi lại biểu mẫu POST: tải lại địa chỉ bằng GET.
             load(url)
         } else {
+            PerfProbe.count(.reloadRequested)
             webView.reload()
         }
     }
@@ -268,6 +280,7 @@ final class BrowserSession: NSObject {
 
     private func syncFromWebView() {
         guard let webView else { return }
+        PerfProbe.count(.kvoSync)
         var next = state
         next.url = webView.url
         next.title = webView.title
@@ -496,6 +509,7 @@ extension BrowserSession: WKUIDelegate {
         let isAllowed = classifier.evaluateWebNavigation(to: url) == .allow
         if navigationAction.navigationType == .linkActivated, isAllowed {
             // Liên kết target=_blank người dùng bấm: mở đúng một lần ngay trong tab nguồn.
+            PerfProbe.count(.loadRequested)
             webView.load(navigationAction.request)
         } else {
             // Cửa sổ bật lên (thường là đăng nhập): chặn, để người dùng chủ động mở bên ngoài.
@@ -593,5 +607,13 @@ extension BrowserSession {
 
     /// Chỉ cho unit test: số hộp thoại JavaScript đang chờ trả lời.
     var pendingDialogCount: Int { activeDialogs.count }
+
+    /// Chỉ cho kiểm thử hiệu năng: đổi trạng thái hiển thị như một thông báo KVO của WebKit (ví dụ chỉ đổi
+    /// tiến độ), đi đúng đường gửi trạng thái tới khung và controller.
+    func injectStateForTesting(_ change: (inout BrowserState) -> Void) {
+        var next = state
+        change(&next)
+        state = next
+    }
 }
 #endif

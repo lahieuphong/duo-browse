@@ -36,6 +36,8 @@ struct WebViewFactory: Sendable {
         #if DEBUG
         webView.isInspectable = true
         #endif
+        PerfProbe.count(.webViewCreated)
+        PerfProbe.track(webView)
         return webView
     }
 }

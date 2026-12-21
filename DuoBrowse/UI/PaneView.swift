@@ -30,6 +30,20 @@ final class PaneView: UIView {
     private weak var hostedWebView: WKWebView?
     private var presentation: PanePresentation = .full
     private(set) var isLocked = false
+    /// Trạng thái của tab đang hiển thị ở lần vẽ gần nhất; `nil` buộc vẽ lại toàn bộ (vừa đổi tab, khóa hay
+    /// mở khóa). Gắn với tab đang hiển thị chứ không với URL: hai tab khác nhau có thể cùng một URL.
+    private var renderedState: BrowserState?
+
+    /// Những gì đổi so với lần vẽ trước của cùng tab.
+    struct RenderChange {
+        static let progressOnly = RenderChange(isProgressOnly: true, addressChanged: false, startPageChanged: false)
+
+        /// Chỉ giá trị tiến độ đổi: chỉ đường tiến độ được cập nhật.
+        var isProgressOnly: Bool
+        var addressChanged: Bool
+        /// Tab vừa rời hoặc quay về trang bắt đầu.
+        var startPageChanged: Bool
+    }
 
     init(paneID: SessionID, session: BrowserSession, shortcuts: [StartPageView.Shortcut]) {
         self.paneID = paneID
@@ -89,6 +103,7 @@ final class PaneView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        PerfProbe.count(.paneLayout)
         let headerHeight = headerHeight
         header.frame = CGRect(x: 0, y: 0, width: bounds.width, height: headerHeight)
         // Ở dạng thu gọn, vùng nội dung giữ nguyên kích thước cũ (bị cắt và ẩn) để trang
@@ -102,6 +117,10 @@ final class PaneView: UIView {
     /// Áp dụng kết quả của engine bố cục. Chỉ đổi frame, độ trong và quyền tương tác; không tải gì.
     /// Có thể chạy trong một khối chuyển động: frame và độ trong sẽ chuyển mượt.
     func apply(_ layout: PaneLayout, isMaximized: Bool) {
+        #if DEBUG
+        PerfProbe.count(.paneApply)
+        if layout.presentation != .hidden, frame != layout.frame { PerfProbe.count(.paneFrameChange) }
+        #endif
         let wasHidden = presentation == .hidden
         presentation = layout.presentation
         header.showsRestoreButton = isMaximized
@@ -140,6 +159,7 @@ final class PaneView: UIView {
     /// tiến độ cũ, gỡ web view cũ, gắn web view mới rồi vẽ lại thanh công cụ, thông báo và trang bắt đầu
     /// cùng một lượt. Không tải hay tải lại gì.
     func display(_ next: BrowserSession) {
+        renderedState = nil
         guard next !== session || hostedWebView !== next.webView else {
             render()
             return
@@ -161,6 +181,7 @@ final class PaneView: UIView {
         isLocked = locked
         if locked { host(nil) }
         header.setLocked(locked)
+        renderedState = nil
         render()
     }
 
@@ -179,8 +200,17 @@ final class PaneView: UIView {
         hostedWebView = webView
     }
 
-    func render() {
+    @discardableResult
+    func render() -> RenderChange {
         let state = session.state
+        let previous = renderedState
+        renderedState = state
+        if let previous, state.differsOnlyInProgress(from: previous) {
+            PerfProbe.count(.progressRender)
+            header.renderProgress(state)
+            return .progressOnly
+        }
+        PerfProbe.count(.paneRender)
         header.render(state)
         let showsStartPage = state.showsStartPage || isLocked
         startPage.isHidden = !showsStartPage
@@ -192,6 +222,10 @@ final class PaneView: UIView {
         } else {
             banner.isHidden = true
         }
+        return RenderChange(
+            isProgressOnly: false, addressChanged: previous == nil || previous?.url != state.url,
+            startPageChanged: previous == nil || previous?.showsStartPage != state.showsStartPage
+        )
     }
 
     /// Tab đang hiển thị, nếu khung không bị khóa. Mọi nút bấm tra tab tại thời điểm bấm.

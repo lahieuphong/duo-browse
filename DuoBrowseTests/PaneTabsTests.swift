@@ -389,8 +389,8 @@ final class PaneTabsTests: XCTestCase {
 
     // MARK: QA03-08: giải phóng sau 20 vòng
 
-    func testTwentyOpenSwitchCloseCyclesReleaseSessionsAndWebViews() async {
-        let (tabs, _) = await makeTabs()
+    func testTwentyOpenSwitchCloseCyclesReleaseSessionsAndWebViews() async throws {
+        let (tabs, delegate) = await makeTabs()
         let home = tabs.current
         var sessions: [Weak<BrowserSession>] = []
         var webViews: [Weak<WKWebView>] = []
@@ -403,7 +403,26 @@ final class PaneTabsTests: XCTestCase {
             }
             tabs.select(home.tabID)
             tabs.select(session.tabID)
-            tabs.close(session.tabID)
+            switch cycle {
+            case 7:
+                // Đóng khi trang còn đang tải (trang chậm giữ yêu cầu 3 giây).
+                attach(session)
+                session.open(TestPages.slow)
+                await waitUntil("tab đang tải trang chậm") { session.state.isLoading }
+                tabs.close(session.tabID)
+            case 12:
+                // Đóng khi trang đang mở hộp xác nhận: hộp thoại kết thúc đúng một lần với Hủy.
+                await load(TestPages.first, in: session)
+                let webView = try XCTUnwrap(session.webView)
+                let answer = Task { @MainActor in try await webView.evaluateJavaScript("confirm('Đóng tab?')") as? Bool }
+                await waitUntil("hộp thoại hiện") { session.pendingDialogCount == 1 }
+                XCTAssertEqual(delegate.presented.last, session.tabID)
+                tabs.close(session.tabID)
+                let result = try await answer.value
+                XCTAssertEqual(result, false)
+            default:
+                tabs.close(session.tabID)
+            }
             session.webView?.removeFromSuperview()
         }
         XCTAssertEqual(tabs.collection.allTabs, [home.tabID])

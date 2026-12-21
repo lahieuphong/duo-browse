@@ -87,6 +87,7 @@ actor LibraryFileStore {
     }
 
     func write<Payload: Codable & Sendable>(_ payload: Payload, to name: String) throws(LibraryFileError) {
+        PerfProbe.count(.fileWrite)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys]

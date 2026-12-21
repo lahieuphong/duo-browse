@@ -47,7 +47,16 @@ xcodebuild test -project DuoBrowse.xcodeproj -scheme DuoBrowse \
 # Nếu máy chưa có runtime simulator phù hợp, vẫn có thể kiểm tra việc biên dịch
 xcodebuild build -project DuoBrowse.xcodeproj -scheme DuoBrowse \
   -destination 'generic/platform=iOS Simulator'
+
+# Bộ đo hiệu năng dài (DUOBROWSE-05): bị bỏ qua trong lần test thường, chỉ chạy khi có biến môi trường.
+# Mỗi lần chạy dùng một đường dẫn kết quả mới, đặt ngoài thư mục project.
+TEST_RUNNER_DUOBROWSE_PERF=1 xcodebuild test -project DuoBrowse.xcodeproj -scheme DuoBrowse \
+  -destination 'platform=iOS Simulator,name=iPhone 16 Pro Max' -parallel-testing-enabled NO \
+  -only-testing:DuoBrowseTests/PerformanceMeasurementTests \
+  -resultBundlePath ~/Desktop/duobrowse-perf-$(date +%Y%m%d-%H%M%S).xcresult
 ```
+
+Cách đo, số liệu trước/sau và những gì chưa đo được trên iPhone thật nằm trong [docs/DUOBROWSE-05-PERFORMANCE.md](docs/DUOBROWSE-05-PERFORMANCE.md).
 
 Nếu nhiều simulator cùng tên chạy các phiên bản iOS khác nhau, thêm phiên bản vào đích, ví dụ `,OS=18.5`, hoặc dùng `id=<UDID>`.
 
@@ -145,6 +154,7 @@ Lưu ý khi dùng Personal Team miễn phí: app chỉ dùng được 7 ngày, s
 | Thư mục / file | Vai trò |
 | --- | --- |
 | `DuoBrowse/App/` | `DuoBrowseApp` (SwiftUI), `AppEnvironment` (nơi lưu cài đặt, chế độ test) |
+| `DuoBrowse/App/PerfProbe.swift` | Đo đạc nhẹ: bộ đếm sự kiện chỉ có trong bản Debug (không ghi URL, tiêu đề hay nội dung), signpost tên cố định cho kéo thanh chia, dàn khung, đổi tab, mở cặp; theo dõi web view bằng tham chiếu yếu |
 | `DuoBrowse/Model/AddressClassifier.swift` | Phân loại địa chỉ, từ khóa và chuỗi nguy hiểm |
 | `DuoBrowse/Model/SplitLayout.swift` | Tỉ lệ, đổi chỗ, phóng to, ngữ cảnh bàn phím; `SplitLayoutEngine` tính frame (hàm thuần) |
 | `DuoBrowse/Model/SettingsStore.swift` | Lưu UUID hồ sơ, thứ tự và tỉ lệ |
@@ -191,10 +201,15 @@ App chỉ có **một lớp** xử lý khoảng trống bàn phím: ràng buộc
   - Cặp website (`WebsitePairTests`, `PairLibraryTests`): kiểm tra địa chỉ và tỉ lệ, tên mặc định, tỉ lệ giữ nguyên giá trị, quy tắc trùng (theo A/B, thứ tự, phần trăm; bỏ qua chính mục đang sửa), sắp xếp ổn định, tìm không dấu; điều kiện lưu cặp hiện tại cho từng khung; kế hoạch mở (giữ, chọn lại, dùng tab sạch, mở tab mới, tải lại bên lỗi, từ chối trước khi đổi gì); gộp lần chạm và bỏ lệnh cũ; tệp thiếu, hỏng, phiên bản mới hơn, sai bộ hồ sơ, lỗi ghi rồi thử lại, lưu nhanh nhiều lần, giữ mục không hợp lệ, không đụng dấu trang.
   - Màn hình hai khung: năm nhóm menu (bốn ở tab riêng tư), lệnh cặp ẩn ở cả hai khung khi một khung đang ở tab riêng tư, mở cặp (áp bố cục đúng một lần, thoát phóng to, mở lại chỉ khôi phục bố cục, không tải lại, giữ tab đang gõ dở), cùng địa chỉ ở hai hồ sơ không chung cookie, lưu cặp hiện tại theo trang đã tải và bố cục đã chốt, xóa dữ liệu giữ cặp, đổi tab chỉ gắn đúng một web view mỗi khung, nhãn riêng tư, lớp che khi rời app, chuỗi đánh dấu riêng tư không ra tệp hay `UserDefaults` (có chuỗi đối chứng ở tab thường), xóa dữ liệu báo kết quả đúng khung.
 - **Test WebKit**: cookie cùng tên, domain, path ở hai kho thử nghiệm riêng; xóa A thì B còn nguyên; điều hướng, đóng tab giải phóng web view, Thử lại sau khi tiến trình WebContent dừng. `PaneTabsTests`: cùng một cookie ở bốn kho (thường A/B, riêng tư A/B), chung kho trong nhóm riêng tư, đóng tab riêng tư cuối rồi mở lại thì mất cookie cũ; đổi tab không tải lại; callback và hộp thoại của tab nền không lên giao diện; đóng tab khi hộp thoại đang mở trả Hủy đúng một lần; xóa khung A khi có tab thường, riêng tư và đang tải; 20 vòng mở/đổi/đóng tab giải phóng hết phiên và web view; địa chỉ đã xác nhận đi theo lượt tải thành công, đổi fragment và `pushState`, bị bỏ khi tải lỗi; bước mở cặp dùng lại tab sạch, không tải lại trang đang hiển thị, mở tab mới khi có bản nháp, chỉ tải lại bên lỗi. Dữ liệu thử được dọn sau khi chạy.
+- **Hiệu năng** (`PerformanceTests.swift`, xem [docs/DUOBROWSE-05-PERFORMANCE.md](docs/DUOBROWSE-05-PERFORMANCE.md)):
+  - `PerformanceCountingTests` chạy cùng unit test thường và đếm việc thừa bằng `PerfProbe`: tiến độ tải chỉ cập nhật đường tiến độ (không tra dấu trang, không sắp xếp cặp, không tính lại cặp ghim), hai tab cùng địa chỉ vẫn vẽ đúng tab mới; tải thật, Dừng, lỗi, đổi tab, Thử lại, trang tự chuyển hướng; kéo thanh chia 20 vòng 25→75→50 không dàn lại khung khi frame không đổi, không lưu bố cục từng bước, giữ trang, bản nháp và vị trí đọc; danh sách cặp không tìm lại khi tab đổi; chỉ một trang bắt đầu hiện ba cặp ghim đầu, mô tả vị trí đổi theo khi xoay; cảnh báo bộ nhớ, tiến trình WebContent dừng, xóa dữ liệu khung giải phóng tab đã đóng; mở lại cặp đang hiển thị 22 lần không tạo tab hay tải gì. Thư viện giả: 500 lịch sử, 100 dấu trang, 100 cặp.
+  - `PerformanceMeasurementTests` (chỉ khi `TEST_RUNNER_DUOBROWSE_PERF=1`): 60 giây đứng yên, chuỗi tiến độ, kéo thanh chia, bộ nhớ với 2/4/8 tab qua ba vòng, tab trống/đã tải/đã đóng, thao tác thư viện. Thời gian ghi trung vị và min–max sau lượt chạy khởi động.
+  - Vòng đời 20 lần mở/đổi/đóng tab trong `PaneTabsTests` có thêm một tab đang tải và một tab có hộp thoại JavaScript đang mở.
 - **UI test** (scheme nội bộ `duobrowse-test:`, chờ theo điều kiện, không dùng sleep):
   - `QAUITests`: QA01 giữ trang, bản nháp, lịch sử, vị trí đọc qua 35/65, đổi chỗ, phóng to, chia lại, xoay; QA02 chạm đầu tiên và cử chỉ gần thanh chia; QA03 các mốc 25/35/49/50/51/65/75, chạm hai lần, lưu tỉ lệ khi mở lại app, 20 vòng kéo/đổi chỗ/phóng to/chia lại; QA04 bàn phím; QA05 tiến độ, Dừng, Tải lại, lỗi một bên; QA06 giao diện tối, Giảm chuyển động, chữ lớn.
   - `DuoBrowseUITests`: khởi động, bàn phím ở ô địa chỉ và ô nhập sát đáy, xoay và chuyển nền, địa chỉ bị chặn, `target=_blank`, popup do script mở, `confirm` của JavaScript, xóa dữ liệu khung A sau khi đổi chỗ.
   - `QA03UITests`: QA03-01 A1/A2/B1 qua đổi tab, 35/65, đổi chỗ, xoay, phóng to; QA03-02 tab nền tải chậm không chiếm tab đang xem, đóng tab nền, tab cuối, hủy đóng tất cả; QA03-04 dấu trang (thêm, trùng, tìm, xóa, mở trong tab mới, địa chỉ sai, hai hồ sơ, mở lại app); QA03-05 lịch sử mặc định tắt, bật riêng A, trang nội bộ không được ghi, mở lại app; QA03-06 tab riêng tư (nhãn khi phóng to, không có thư viện, giữ nhóm khi chuyển sang Thường, ra nền rồi quay lại); QA03-07 xóa dữ liệu A sau khi đổi chỗ, B giữ nguyên.
+  - `QA05UITests` (chỉ khi `TEST_RUNNER_DUOBROWSE_PERF=1`): thời gian khởi động, kéo thanh chia (CPU, bộ nhớ, signpost), bộ nhớ khi mở tab trống, 20 vòng kéo xen đổi chỗ, phóng to, xoay và bàn phím mà trang, bản nháp và vị trí đọc còn nguyên.
   - `QA04UITests`: QA04-01 tạo cặp bằng tay, chọn dấu trang đúng hồ sơ, tìm không dấu, ghim, sửa rồi hủy, mở lại app không tự mở cặp, xóa; QA04-02 lưu cặp hiện tại với B trên 65%, mở lại từ A trên 50% đang phóng to, xoay ngang, biên 25/75 và 50/50 trong trình sửa; QA04-03 mở cặp vào tab mới, tab cũ giữ chữ đang gõ, vị trí đọc, Quay lại; tab có bản nháp không bị dùng lại; QA04-04 cùng địa chỉ ở A/B, cặp trùng, khác thứ tự, khác fragment, mở lặp 20 lần và chạm đúp; QA04-05 tab riêng tư ở A, ở B, cả hai, bị ẩn khi phóng to, chỉ ở nền, xóa dữ liệu khi trang của cặp đang tải; QA04-06 địa chỉ bị từ chối, đang tải, trang lỗi, chuyển hướng, lỗi mạng một bên và Thử lại; QA04-07 xóa dữ liệu A giữ cặp và dấu trang, xóa cặp không đóng tab; QA04-08 giao diện tối, chữ lớn, Giảm chuyển động, menu của cả hai hồ sơ, nhãn VoiceOver. Cặp trong UI test dùng địa chỉ giả `https://duobrowse.test/thu/<trang>`: chỉ trong UI test bản Debug, sau khi đã qua chính sách URL thật, địa chỉ này được tải bằng trang thử cục bộ tương ứng; `duobrowse-test:` không bao giờ được lưu.
   - Dấu trang trong UI test dùng địa chỉ giả `https://duobrowse.test/…` (tên miền dành riêng, không có máy chủ thật). Trang thử nghiệm không phải HTTPS nên không bao giờ vào lịch sử; việc ghi lịch sử được kiểm tra bằng sự kiện điều hướng HTTPS tổng hợp trong unit test.
 
@@ -241,4 +256,5 @@ Không dùng tài khoản cá nhân hay dữ liệu thật; nếu cần đăng n
 - Lịch sử chỉ có thể ghi trang HTTPS thật, nên UI test (dùng trang nội bộ) không tạo được mục lịch sử; danh sách có mục được kiểm tra bằng unit test.
 - **Cặp website**: không đồng bộ giữa các máy, không tự mở khi khởi động, không lưu đăng nhập hay vị trí cuộn. Nếu bộ hồ sơ A/B đổi (ví dụ UUID bị tạo lại vì dữ liệu cài đặt hỏng), tệp cặp của bộ cũ được giữ nguyên nhưng không hiện. Thời điểm sửa lưu theo giây, nên hai cặp sửa trong cùng một giây được xếp ổn định theo thời điểm tạo rồi theo ID. Trang tự đổi địa chỉ ngay sau khi tải (thêm `#`, query hoặc `pushState`) không còn được coi là đang hiện đúng trang của cặp, nên mở lại cặp đó sẽ mở thêm một tab mới thay vì dùng lại tab cũ; app chọn cách này để không bao giờ tải đè lên trang người dùng đã đi tiếp. Mới thử bằng trang thử cục bộ, chưa thử với website thật.
 - Chưa có đồng bộ cloud, tài khoản trong app, trình quản lý tải xuống hay bản phát hành App Store.
-- Các kết quả kiểm thử tự động chạy trên simulator. Chưa đo bộ nhớ, độ mượt hay chạy trên iPhone thật trong project này.
+- Các kết quả kiểm thử tự động chạy trên simulator. Bộ nhớ, CPU và thời gian mới đo trên simulator (Mac Apple M2); pin, nhiệt độ, ProMotion và Energy Impact **chưa đo trên iPhone thật** (xem [docs/DUOBROWSE-05-PERFORMANCE.md](docs/DUOBROWSE-05-PERFORMANCE.md)).
+- Mỗi tab tạo `WKWebView` ngay khi mở, kể cả tab trống, nên mỗi tab có một tiến trình WebContent riêng (khoảng 12 MB khi trống trên simulator). App không đóng, dỡ hay tải lại tab để giảm con số này.
