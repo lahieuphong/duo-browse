@@ -31,6 +31,11 @@ final class PairListViewController: UITableViewController, UISearchResultsUpdati
     private var rows: [WebsitePair] = []
     private var query = ""
     private let emptyLabel = UILabel()
+    /// Lời nhắc khi không có cặp nằm ở chân phần danh sách, ngay dưới hai hàng thao tác. Đặt làm nền của bảng
+    /// thì nhãn luôn ở giữa bảng và đè lên hàng “Tạo cặp” khi trang tính ở nửa màn hình (thấy trên simulator
+    /// iOS 26.3).
+    private let emptyFooter = UITableViewHeaderFooterView(reuseIdentifier: nil)
+    private var showsEmptyMessage = false
 
     init(library: PairLibrary, classifier: AddressClassifier, navigator: any PairNavigator) {
         self.library = library
@@ -61,6 +66,15 @@ final class PairListViewController: UITableViewController, UISearchResultsUpdati
         emptyLabel.numberOfLines = 0
         emptyLabel.textAlignment = .center
         emptyLabel.accessibilityIdentifier = "pairs.empty"
+        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+        emptyFooter.contentView.addSubview(emptyLabel)
+        let margins = emptyFooter.contentView.layoutMarginsGuide
+        NSLayoutConstraint.activate([
+            emptyLabel.topAnchor.constraint(equalTo: margins.topAnchor, constant: 8),
+            emptyLabel.bottomAnchor.constraint(equalTo: margins.bottomAnchor),
+            emptyLabel.leadingAnchor.constraint(equalTo: margins.leadingAnchor),
+            emptyLabel.trailingAnchor.constraint(equalTo: margins.trailingAnchor),
+        ])
 
         // Kiểu selector: NotificationCenter tự gỡ khi màn hình được giải phóng.
         let center = NotificationCenter.default
@@ -91,13 +105,11 @@ final class PairListViewController: UITableViewController, UISearchResultsUpdati
         topRows = []
         if let notice = notice() { topRows.append(.status(notice)) }
         if library.health.allowsWriting { topRows += [.saveCurrent, .create] }
-        if rows.isEmpty, library.health == .ready {
+        showsEmptyMessage = rows.isEmpty && library.health == .ready
+        if showsEmptyMessage {
             emptyLabel.text = query.isEmpty
                 ? "Chưa có cặp website nào.\nMở hai trang rồi chọn Lưu cặp hiện tại, hoặc chọn Tạo cặp để nhập tay."
                 : "Không có cặp khớp “\(query)”."
-            tableView.backgroundView = emptyLabel
-        } else {
-            tableView.backgroundView = nil
         }
         tableView.reloadData()
     }
@@ -242,6 +254,10 @@ final class PairListViewController: UITableViewController, UISearchResultsUpdati
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         guard section == 1, !rows.isEmpty else { return nil }
         return "Cặp ghim nằm trước. Mở cặp dùng hồ sơ A/B hiện có: không sao chép đăng nhập, cookie hay nội dung trang."
+    }
+
+    override func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
+        section == 1 && showsEmptyMessage ? emptyFooter : nil
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {

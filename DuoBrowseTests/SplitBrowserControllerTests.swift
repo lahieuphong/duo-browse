@@ -88,9 +88,8 @@ final class SplitBrowserControllerTests: XCTestCase {
     private func menuTitles(_ id: SessionID, in controller: SplitBrowserViewController) throws -> [[String]] {
         let groups = controller.paneViewMenuElements(try pane(id, in: controller)).compactMap { $0 as? UIMenu }
         XCTAssertTrue(groups.allSatisfy { $0.options.contains(.displayInline) })
-        if let clear = groups.last?.children.first as? UIAction {
-            XCTAssertTrue(clear.attributes.contains(.destructive), "Lệnh xóa là thao tác phá hủy")
-        }
+        let clear = try XCTUnwrap(groups.last?.children.last as? UIAction)
+        XCTAssertTrue(clear.attributes.contains(.destructive), "Lệnh xóa là thao tác phá hủy, nằm cuối menu")
         return groups.map { $0.children.compactMap { ($0 as? UIAction)?.title } }
     }
 
@@ -100,15 +99,16 @@ final class SplitBrowserControllerTests: XCTestCase {
         try perform("Đổi chỗ hai khung", on: divider)
 
         for id in SessionID.allCases {
-            // 03 thêm nhóm thư viện (dấu trang, lịch sử) cho tab thường, 04 thêm cặp website vào cùng nhóm:
-            // vẫn năm nhóm, lệnh xóa vẫn ở cuối.
+            // 03 thêm nhóm thư viện (dấu trang, lịch sử) cho tab thường, 04 thêm cặp website vào cùng nhóm,
+            // 06 thêm “Quyền riêng tư” vào nhóm cuối: vẫn năm nhóm, lệnh xóa vẫn ở cuối cùng.
             let titles = try menuTitles(id, in: controller)
             XCTAssertEqual(titles.count, 5, "Điều hướng, thư viện, bố cục, chia sẻ, xóa dữ liệu")
             XCTAssertEqual(titles[0], ["Tiến"])
             XCTAssertEqual(titles[1], ["Thêm dấu trang", "Dấu trang", "Lịch sử", "Cặp website", "Lưu cặp hiện tại"])
             XCTAssertEqual(titles[2], ["Phóng to", "Đổi chỗ", "Chia đều"])
             XCTAssertEqual(titles[3], ["Chia sẻ", "Mở liên kết bên ngoài"])
-            XCTAssertEqual(titles[4], ["Xóa dữ liệu khung \(id.label)"], "Lệnh xóa ở cuối, đúng hồ sơ sau đổi chỗ")
+            XCTAssertEqual(titles[4], ["Quyền riêng tư", "Xóa dữ liệu khung \(id.label)"],
+                           "Lệnh xóa ở cuối, đúng hồ sơ sau đổi chỗ")
         }
 
         // Tab riêng tư: không tạo/sửa dấu trang, không hiện thư viện của hồ sơ thường.
@@ -117,7 +117,9 @@ final class SplitBrowserControllerTests: XCTestCase {
         let privateTitles = try menuTitles(.a, in: controller)
         XCTAssertEqual(privateTitles.count, 4)
         XCTAssertFalse(privateTitles.joined().contains { $0.contains("dấu trang") || $0 == "Lịch sử" })
-        XCTAssertEqual(privateTitles.last, ["Xóa dữ liệu khung A"])
+        XCTAssertFalse(privateTitles.joined().contains { $0.contains("cặp") || $0.contains("Cặp") })
+        XCTAssertEqual(privateTitles.last, ["Quyền riêng tư", "Xóa dữ liệu khung A"],
+                       "Thông tin quyền riêng tư có ở cả tab riêng tư, lệnh xóa vẫn ở cuối")
         let titlesB = try menuTitles(.b, in: controller)
         XCTAssertEqual(titlesB.count, 5, "Khung B vẫn là tab thường")
         // Một khung đang riêng tư: lệnh cặp ẩn ở cả hai khung.

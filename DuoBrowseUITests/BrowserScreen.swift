@@ -128,7 +128,7 @@ struct BrowserScreen {
     }
 
     func menu(_ pane: String, choose title: String, file: StaticString = #filePath, line: UInt = #line) {
-        button("more.\(pane)").tap()
+        showMenu(pane)
         let item = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 5), "Menu không có “\(title)”", file: file, line: line)
         item.tap()
@@ -143,6 +143,18 @@ struct BrowserScreen {
             _ = cancel.waitForExistence(timeout: 3)
         }
         XCTAssertTrue(cancel.exists, "Ô địa chỉ khung \(pane) chưa vào chế độ sửa", file: file, line: line)
+    }
+
+    /// Chạm một ô nhập của app và chờ bàn phím hiện trước khi gõ. Ngay sau khi một màn hình vừa trình bày
+    /// (gặp trên simulator iOS 26.3), lần chạm đầu có thể không tới ô; chỉ khi bàn phím chưa hiện mới chạm lại,
+    /// đúng một lần. Ô sau trong cùng màn hình thì bàn phím đã có sẵn nên chỉ chạm một lần.
+    func tapToType(_ field: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        field.tap()
+        if !keyboard.waitForExistence(timeout: 3) {
+            field.tap()
+        }
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "Ô “\(field.identifier)” chưa nhận bàn phím",
+                      file: file, line: line)
     }
 
     func typeInPageInput(_ pane: String, text: String, file: StaticString = #filePath, line: UInt = #line) {
@@ -193,6 +205,108 @@ struct BrowserScreen {
         return BrowserScreen.launch(keepLayout: true, keepLibrary: true)
     }
 
+    /// Đóng thanh tìm của một danh sách (`UISearchController` của hệ thống) như người dùng: iOS 18 có nút Hủy trên
+    /// thanh điều hướng; iOS 26 đặt ô tìm ngay trên bàn phím, cạnh một nút tròn “đóng”. Tên theo ngôn ngữ hệ thống.
+    func closeSearch(file: StaticString = #filePath, line: UInt = #line) {
+        let close = app.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "Hủy", "Close", "Đóng", "đóng"]))
+            .firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 5), "Không thấy nút đóng thanh tìm", file: file, line: line)
+        close.tap()
+    }
+
+    // MARK: Vị trí đọc
+
+    /// Một mốc “Mục n” của trang thử nghiệm và khoảng cách từ mép trên web view tới mốc đó.
+    struct ReadingPoint: Equatable {
+        let marker: String
+        let offset: CGFloat
+    }
+
+    private struct MarkerFrame: Equatable {
+        let label: String
+        let frame: CGRect
+    }
+
+    /// Đưa khung tới một điểm đọc giữa bài: đầu bài (`heading`) đã khuất và có một mốc nằm trọn trong nửa
+    /// trên của web view.
+    ///
+    /// Trang được kéo từng đoạn bằng 30% chiều cao web view, giữ tay lại trước khi thả nên không có quán
+    /// tính. Mỗi đoạn ngắn hơn vùng nhận mốc (nửa web view trừ chiều cao một mốc), nên mốc đang đi lên
+    /// không thể nhảy qua vùng đó. Cách này không phụ thuộc số lần vuốt hay độ dài cú vuốt. Trên iPhone SE,
+    /// hai mốc cách nhau khoảng 181 pt, lớn hơn nửa web view (135 pt), nên ba cú vuốt có quán tính có thể
+    /// dừng ở chỗ nửa trên không có mốc nào.
+    func scrollToReadingPoint(
+        in pane: String, pastHeading heading: XCUIElement, file: StaticString = #filePath, line: UInt = #line
+    ) -> ReadingPoint? {
+        let web = webView(pane)
+        for _ in 0..<16 {
+            web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).press(
+                forDuration: 0.05,
+                thenDragTo: web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)),
+                withVelocity: .slow,
+                thenHoldForDuration: 0.2
+            )
+            if let point = settledReadingPoint(in: pane, file: file, line: line), !heading.isHittable {
+                return point
+            }
+        }
+        XCTFail("Không đặt được điểm đọc ở khung \(pane) sau 16 đoạn kéo", file: file, line: line)
+        return nil
+    }
+
+    /// Mốc trên cùng nằm trọn trong nửa trên của web view, đọc sau khi vị trí các mốc giống nhau ở hai lần
+    /// đọc liên tiếp (trang đã thôi cuộn). `nil` nếu nửa trên không có mốc nào.
+    private func settledReadingPoint(in pane: String, file: StaticString, line: UInt) -> ReadingPoint? {
+        var previous: (web: CGRect, markers: [MarkerFrame])?
+        var settled: (web: CGRect, markers: [MarkerFrame])?
+        waitUntil(timeout: 5, "trang ở khung \(pane) chưa thôi cuộn", file: file, line: line) {
+            guard let current = markerFrames(in: pane) else { return false }
+            defer { previous = current }
+            guard let previous, previous.web == current.web, previous.markers == current.markers else { return false }
+            settled = current
+            return true
+        }
+        guard let settled else { return nil }
+        let web = settled.web
+        guard let mark = settled.markers.first(where: { mark in
+            mark.frame.minY >= web.minY && mark.frame.maxY <= web.minY + web.height / 2
+        }) else { return nil }
+        guard webView(pane).staticTexts[mark.label].firstMatch.isHittable else { return nil }
+        return ReadingPoint(marker: mark.label, offset: mark.frame.minY - web.minY)
+    }
+
+    /// Khung của web view và mọi mốc “Mục n”, lấy trong một lần chụp cây trợ năng nên các số đo cùng một
+    /// thời điểm. Mốc xếp từ trên xuống.
+    private func markerFrames(in pane: String) -> (web: CGRect, markers: [MarkerFrame])? {
+        guard let root = try? webView(pane).snapshot() else { return nil }
+        var markers: [MarkerFrame] = []
+        var pending = [root]
+        while let node = pending.popLast() {
+            if node.elementType == .staticText, node.label.range(of: "^Mục [0-9]+$", options: .regularExpression) != nil {
+                markers.append(MarkerFrame(label: node.label, frame: node.frame))
+            }
+            pending.append(contentsOf: node.children)
+        }
+        markers.sort { $0.frame.minY < $1.frame.minY }
+        return (root.frame, markers)
+    }
+
+    /// Kiểm tra đúng mốc đã ghi vẫn ở chỗ cũ: chạm được và cách mép trên web view như lúc ghi (sai số 2 pt).
+    /// Chỉ dùng khi khung có cùng chiều rộng như lúc ghi; đổi chiều rộng (xoay máy) thì chữ dàn lại.
+    /// Trả về khoảng cách đo được để test ghi lại làm bằng chứng.
+    @discardableResult
+    func assertReadingPoint(
+        _ point: ReadingPoint, in pane: String, _ message: String, file: StaticString = #filePath, line: UInt = #line
+    ) -> CGFloat {
+        let web = webView(pane)
+        let marker = web.staticTexts[point.marker].firstMatch
+        XCTAssertTrue(marker.isHittable, "\(message): không thấy \(point.marker)", file: file, line: line)
+        let offset = marker.frame.minY - web.frame.minY
+        XCTAssertEqual(offset, point.offset, accuracy: 2, "\(message): \(point.marker) lệch khỏi chỗ cũ",
+                       file: file, line: line)
+        return offset
+    }
+
     // MARK: Tab
 
     func tabsButton(_ pane: String) -> XCUIElement { button("tabs.\(pane)") }
@@ -208,11 +322,16 @@ struct BrowserScreen {
     /// Số tab của nhóm đang xem, đọc từ giá trị trợ năng của nút Các tab, ví dụ “2 tab thường”.
     func tabCountValue(_ pane: String) -> String? { tabsButton(pane).value as? String }
 
+    /// Khung đủ rộng: nút Các tab ở thanh đầu. Khung hẹp: nút bị ẩn (không còn trong cây trợ năng) và lệnh nằm
+    /// trong menu Thêm thành “Các tab (n)”. Nút có mặt mà chưa chạm được nghĩa là menu hoặc sheet trước đó còn đang
+    /// thu lại: chờ nút, không đổi sang menu (khi đó tiền tố “Các tab” còn khớp nhầm nút ở thanh đầu).
     func openTabList(_ pane: String, file: StaticString = #filePath, line: UInt = #line) {
-        if tabsButton(pane).exists, tabsButton(pane).isHittable {
-            tabsButton(pane).tap()
+        let tabs = tabsButton(pane)
+        if tabs.exists {
+            waitUntil("nút Các tab khung \(pane) chưa chạm được", file: file, line: line) { tabs.isHittable }
+            tabs.tap()
         } else {
-            menu(pane, choose: "Các tab", file: file, line: line)
+            menu(pane, choose: "Các tab (", file: file, line: line)
         }
         XCTAssertTrue(tabList(pane).waitForExistence(timeout: 5), "Danh sách tab chưa mở", file: file, line: line)
     }
@@ -267,7 +386,7 @@ struct BrowserScreen {
         menu(pane, choose: "Thêm dấu trang", file: file, line: line)
         let titleField = app.textFields["bookmark.title"]
         XCTAssertTrue(titleField.waitForExistence(timeout: 5), file: file, line: line)
-        titleField.tap()
+        tapToType(titleField, file: file, line: line)
         titleField.clearAndType(title)
         let urlField = app.textFields["bookmark.url"]
         urlField.tap()
@@ -325,7 +444,7 @@ struct BrowserScreen {
         for (identifier, text) in [("pair.name", name), ("pair.url.A", urlA), ("pair.url.B", urlB)] {
             guard let text else { continue }
             let field = app.textFields[identifier]
-            field.tap()
+            tapToType(field)
             field.clearAndType(text)
         }
     }
@@ -383,7 +502,7 @@ struct BrowserScreen {
     /// Mở menu “Thêm” của một khung và chờ mục đầu tiên (Tiến), mục luôn có và nằm đầu menu kể cả khi chữ lớn
     /// làm menu phải cuộn.
     func openMenu(_ pane: String, file: StaticString = #filePath, line: UInt = #line) {
-        button("more.\(pane)").tap()
+        showMenu(pane)
         XCTAssertTrue(menuFirstItem.waitForExistence(timeout: 5), "Menu chưa mở", file: file, line: line)
     }
 
@@ -394,6 +513,17 @@ struct BrowserScreen {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.3)).tap()
         let anchor = button("more.\(pane)")
         waitUntil("menu chưa đóng", file: file, line: line) { !menuFirstItem.exists && anchor.isHittable }
+    }
+
+    /// Chạm nút ⋯ của một khung. Như `beginEditingAddress`: ngay sau khi app khởi động (gặp trên simulator
+    /// iOS 26.3 vừa bật), lần chạm tổng hợp đầu có thể không tới app và menu không mở. Chỉ khi chưa có menu nào
+    /// mở mới chạm lại, đúng một lần; người gọi vẫn kiểm tra menu và mục cần chọn.
+    private func showMenu(_ pane: String) {
+        let more = button("more.\(pane)")
+        for _ in 0..<2 where !menuFirstItem.exists {
+            more.tap()
+            _ = menuFirstItem.waitForExistence(timeout: 3)
+        }
     }
 
     private var menuFirstItem: XCUIElement {

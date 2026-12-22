@@ -19,15 +19,6 @@ final class QA03UITests: XCTestCase {
         add(attachment)
     }
 
-    @MainActor
-    private func visibleMarker(in screen: BrowserScreen, pane: String) -> XCUIElement? {
-        let web = screen.webView(pane).frame
-        let markers = screen.webView(pane).staticTexts.matching(NSPredicate(format: "label MATCHES %@", "Mục [0-9]+"))
-        return markers.allElementsBoundByIndex.first { marker in
-            marker.isHittable && marker.frame.minY >= web.minY && marker.frame.maxY <= web.minY + web.height / 2
-        }
-    }
-
     // MARK: QA03-01
 
     /// A1, A2, B1: bản nháp ở B1, cuộn A1, đổi qua A2 rồi về A1; đổi chỗ 35/65, xoay, phóng to, chia lại.
@@ -39,9 +30,9 @@ final class QA03UITests: XCTestCase {
         screen.follow("Sang trang tiếp theo", in: "A", toPage: 2)
         let codeA1 = screen.documentCode(in: "A", page: 2)
         let topA1 = screen.heading("Trang thử nghiệm 2", in: "A")
-        for _ in 0..<3 { screen.webView("A").swipeUp(velocity: .slow) }
-        screen.waitUntil("A1 chưa cuộn khỏi đầu bài") { !topA1.isHittable }
-        let marker = try XCTUnwrap(visibleMarker(in: screen, pane: "A")).label
+        XCTAssertTrue(topA1.waitForExistence(timeout: 5))
+        // Ghi điểm đọc của A1 trước khi đổi tab; sau khi quay lại chỉ kiểm tra, không cuộn tìm lại.
+        let reading = try XCTUnwrap(screen.scrollToReadingPoint(in: "A", pastHeading: topA1))
 
         screen.open(testPage: 1, in: "B")
         let codeB1 = screen.documentCode(in: "B", page: 1)
@@ -65,7 +56,13 @@ final class QA03UITests: XCTestCase {
 
         screen.selectTab("A", 1)
         XCTAssertEqual(screen.documentCode(in: "A", page: 2), codeA1, "A1 không bị tải lại")
-        XCTAssertTrue(screen.webView("A").staticTexts[marker].firstMatch.isHittable, "A1 giữ vị trí đọc")
+        let offsetAfter = screen.assertReadingPoint(reading, in: "A", "A1 giữ vị trí đọc")
+        let note = XCTAttachment(
+            string: "\(reading.marker): \(reading.offset) pt trước khi đổi tab, \(offsetAfter) pt sau khi quay lại"
+        )
+        note.name = "QA03-01-diem-doc"
+        note.lifetime = .keepAlways
+        add(note)
         XCTAssertTrue(screen.button("back.A").isEnabled)
         XCTAssertEqual(screen.address("A").value as? String, "local/page2")
 

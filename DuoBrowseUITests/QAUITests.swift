@@ -23,16 +23,6 @@ final class QAUITests: XCTestCase {
         screen.app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
     }
 
-    /// Mốc “Mục n” trên cùng đang nằm trong nửa trên của web view A.
-    @MainActor
-    private func visibleMarker(in screen: BrowserScreen, pane: String) -> XCUIElement? {
-        let web = screen.webView(pane).frame
-        let markers = screen.webView(pane).staticTexts.matching(NSPredicate(format: "label MATCHES %@", "Mục [0-9]+"))
-        return markers.allElementsBoundByIndex.first { marker in
-            marker.isHittable && marker.frame.minY >= web.minY && marker.frame.maxY <= web.minY + web.height / 2
-        }
-    }
-
     // MARK: QA01
 
     /// Cuộn A tới một mốc, gõ ở B, đặt 35/65, đổi chỗ, phóng to B, chia lại, xoay ngang rồi dọc.
@@ -51,10 +41,7 @@ final class QAUITests: XCTestCase {
         // A: cuộn tới một mốc giữa bài.
         let topA = screen.heading("Trang thử nghiệm 2", in: "A")
         XCTAssertTrue(topA.waitForExistence(timeout: 5))
-        for _ in 0..<3 { screen.webView("A").swipeUp(velocity: .slow) }
-        screen.waitUntil("A chưa cuộn khỏi đầu bài") { !topA.isHittable }
-        let marker = try XCTUnwrap(visibleMarker(in: screen, pane: "A"), "Không thấy mốc đọc trong A")
-        let markerName = marker.label
+        let reading = try XCTUnwrap(screen.scrollToReadingPoint(in: "A", pastHeading: topA), "Không thấy mốc đọc trong A")
 
         // B: gõ một đoạn chưa gửi vào ô nhập sát đáy rồi đóng bàn phím.
         let draft = "Đang soạn ở B"
@@ -87,8 +74,7 @@ final class QAUITests: XCTestCase {
         screen.waitUntil("chưa quay về hai khung") { screen.webView("A").exists && screen.divider.exists }
         XCTAssertEqual(screen.divider.value as? String, swappedValue, "Chia lại phải về đúng tỉ lệ trước khi phóng to")
         XCTAssertFalse(screen.isAOnTop(), "Thứ tự sau khi đổi chỗ phải được giữ khi chia lại")
-        let markerAgain = screen.webView("A").staticTexts[markerName].firstMatch
-        XCTAssertTrue(markerAgain.isHittable, "Vị trí đọc của A bị đổi sau kéo, đổi chỗ, phóng to")
+        screen.assertReadingPoint(reading, in: "A", "Vị trí đọc của A bị đổi sau kéo, đổi chỗ, phóng to")
 
         // Xoay ngang rồi dọc.
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -184,7 +170,17 @@ final class QAUITests: XCTestCase {
             forDuration: 0.05, thenDragTo: coordinate(screen, webB.width * 0.85, webB.minY + 60),
             withVelocity: .fast, thenHoldForDuration: 0
         )
-        _ = screen.documentCode(in: "B", page: 1)
+        if #available(iOS 26.0, *) {
+            // Trên simulator iOS 26.3, cú vuốt cạnh do XCUITest tổng hợp không kích hoạt ổn định thao tác Quay lại của
+            // WKWebView, kể cả ở một WKWebView trơn toàn màn hình (đối chứng của bản 06: 1/4 lần ở toàn màn hình,
+            // 0/3 ở nửa dưới; iOS 18.5: 6/6). Kiểm tra vẫn chạy; nếu trượt thì ghi là lỗi dự kiến, không thành đạt.
+            // Vuốt quay lại trên iOS 26 cần thử tay trên iPhone thật (DUOBROWSE-06-RELEASE, QA06-02).
+            XCTExpectFailure("Vuốt cạnh tổng hợp trên iOS 26 không ổn định với WKWebView", strict: false) {
+                _ = screen.documentCode(in: "B", page: 1)
+            }
+        } else {
+            _ = screen.documentCode(in: "B", page: 1)
+        }
         XCTAssertEqual(screen.divider.value as? String, ratio, "Vuốt cạnh đã kéo thanh chia")
     }
 

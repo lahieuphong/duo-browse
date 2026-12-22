@@ -754,12 +754,21 @@ final class SplitBrowserViewController: UIViewController {
         }
         groups.append(UIMenu(options: .displayInline, children: [share, openExternally]))
 
-        // Lệnh xóa tách riêng ở cuối và gọi đúng tên hồ sơ, kể cả sau khi đổi chỗ.
+        // Nhóm cuối: thông tin quyền riêng tư (ở cả tab thường lẫn riêng tư), rồi lệnh xóa luôn nằm cuối cùng
+        // và gọi đúng tên hồ sơ, kể cả sau khi đổi chỗ.
+        let privacy = UIAction(title: "Quyền riêng tư", image: UIImage(systemName: "hand.raised")) { [weak self] _ in
+            self?.presentPrivacyInfo(for: id)
+        }
         let clear = UIAction(
             title: "Xóa dữ liệu khung \(id.label)", image: UIImage(systemName: "trash"), attributes: .destructive
         ) { [weak self] _ in self?.confirmClearData(for: id) }
-        groups.append(UIMenu(options: .displayInline, children: [clear]))
+        groups.append(UIMenu(options: .displayInline, children: [privacy, clear]))
         return groups
+    }
+
+    /// Chỉ đọc nội dung có sẵn trong app: không tải trang, không ghi lịch sử.
+    private func presentPrivacyInfo(for id: SessionID) {
+        presentSheet(PrivacyInfoViewController(), from: panes[id]?.header.moreButton)
     }
 
     /// Liên kết từ tab riêng tư chỉ rời app sau khi người dùng xác nhận rõ ràng.

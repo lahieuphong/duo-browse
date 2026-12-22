@@ -41,15 +41,6 @@ final class QA04UITests: XCTestCase {
             .press(forDuration: 0.1, thenDragTo: slider.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.5)))
     }
 
-    @MainActor
-    private func visibleMarker(in screen: BrowserScreen, pane: String) -> XCUIElement? {
-        let web = screen.webView(pane).frame
-        let markers = screen.webView(pane).staticTexts.matching(NSPredicate(format: "label MATCHES %@", "Mục [0-9]+"))
-        return markers.allElementsBoundByIndex.first { marker in
-            marker.isHittable && marker.frame.minY >= web.minY && marker.frame.maxY <= web.minY + web.height / 2
-        }
-    }
-
     private let pairCommands = ["Cặp website", "Lưu cặp hiện tại"]
 
     // MARK: QA04-01
@@ -65,7 +56,10 @@ final class QA04UITests: XCTestCase {
         XCTAssertTrue(link.waitForExistence(timeout: 5), "Trang bắt đầu có lối vào Cặp website")
         link.tap()
         XCTAssertTrue(screen.pairList.waitForExistence(timeout: 5))
-        XCTAssertTrue(screen.app.staticTexts["pairs.empty"].exists, "Trạng thái trống có lời nhắc")
+        let empty = screen.app.staticTexts["pairs.empty"]
+        XCTAssertTrue(empty.exists, "Trạng thái trống có lời nhắc")
+        XCTAssertGreaterThanOrEqual(empty.frame.minY, screen.app.cells["pairs.create"].frame.maxY,
+                                    "Lời nhắc trống nằm dưới hàng Tạo cặp, không đè lên")
         let saveCurrent = screen.app.cells["pairs.saveCurrent"]
         XCTAssertTrue(hasText(saveCurrent, "Khung A đang ở trang bắt đầu"), "Nói rõ khung nào chưa đủ điều kiện")
         XCTAssertTrue(hasText(saveCurrent, "Khung B đang ở trang bắt đầu"))
@@ -108,9 +102,8 @@ final class QA04UITests: XCTestCase {
         XCTAssertTrue(screen.app.staticTexts["pairs.empty"].label.contains("Không có cặp khớp"))
         search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8))
         screen.waitUntil("chưa bỏ tìm") { screen.pairRows.count == 1 }
-        // Nút Hủy của thanh tìm theo ngôn ngữ hệ thống.
-        screen.app.navigationBars.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "Hủy"])).firstMatch.tap()
-        screen.waitUntil("thanh tìm chưa đóng") { screen.button("pairs.done").isHittable }
+        screen.closeSearch()
+        screen.waitUntil("thanh tìm chưa đóng") { !screen.keyboard.exists && screen.button("pairs.done").isHittable }
 
         // Ghim.
         screen.pairAction(1, "Ghim")
@@ -250,9 +243,8 @@ final class QA04UITests: XCTestCase {
         screen.open(testPage: 1, in: "B")
         let codeB1 = screen.documentCode(in: "B", page: 1)
         let topB1 = screen.heading("Trang thử nghiệm 1", in: "B")
-        for _ in 0..<3 { screen.webView("B").swipeUp(velocity: .slow) }
-        screen.waitUntil("B1 chưa cuộn") { !topB1.isHittable }
-        let marker = try XCTUnwrap(visibleMarker(in: screen, pane: "B")).label
+        XCTAssertTrue(topB1.waitForExistence(timeout: 5))
+        let reading = try XCTUnwrap(screen.scrollToReadingPoint(in: "B", pastHeading: topB1))
 
         screen.openPair(1, from: "A")
         screen.waitUntil("chưa mở tab mới ở hai khung") {
@@ -268,7 +260,7 @@ final class QA04UITests: XCTestCase {
 
         screen.selectTab("B", 1)
         XCTAssertEqual(screen.documentCode(in: "B", page: 1), codeB1)
-        XCTAssertTrue(screen.webView("B").staticTexts[marker].firstMatch.isHittable, "B1 giữ vị trí đọc")
+        screen.assertReadingPoint(reading, in: "B", "B1 giữ vị trí đọc")
         attachScreenshot("QA04-03-tab-cu-con-nguyen")
 
         // Tab trống có bản nháp địa chỉ: không dùng lại; cặp chọn lại đúng tab nó đã mở.
